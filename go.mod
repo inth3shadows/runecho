@@ -3,7 +3,7 @@ module github.com/inth3shadows/runecho
 go 1.26.0
 
 require (
-	github.com/odvcencio/gotreesitter v0.56.0
+	github.com/odvcencio/gotreesitter v0.58.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.62.0
 )

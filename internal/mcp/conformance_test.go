@@ -15,12 +15,13 @@ import (
 // initialize fallback are compared with the installed v0.91.1 binary's own
 // output (testdata/legacy-v0.91.1, captured before any 2026-07-28 code existed).
 // tools/list uses two stub tools rather than the oracle's six, so rewording a
-// tool description does not touch this test; its expected frames pass on master
+// tool description does not touch this test; the first one's description pins
+// how strings are escaped (a quote, non-ASCII, and the HTML characters); its expected frames pass on master
 // at 195f217 (v0.91.1) as written, so they are that serializer's bytes.
 func TestLegacyFramesByteIdenticalToV0911(t *testing.T) {
 	s := NewServer("runecho", "v0.91.1").WithLogWriter(nil)
 	noop := func(json.RawMessage) (string, error) { return "", nil }
-	s.Register(Tool{Name: "t", Description: "d", Annotations: oracleAnnotations, Handler: noop,
+	s.Register(Tool{Name: "t", Description: `d "q" → <&>`, Annotations: oracleAnnotations, Handler: noop,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"repo": map[string]any{"type": "string"}}}})
 	s.Register(Tool{Name: "u", Description: "e", Handler: noop})
 	in := strings.Join([]string{
@@ -45,7 +46,7 @@ func TestLegacyFramesByteIdenticalToV0911(t *testing.T) {
 	}
 	list := func(id int) string {
 		return `{"jsonrpc":"2.0","id":` + strconv.Itoa(id) + `,"result":{"tools":[` +
-			`{"annotations":{"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"d","inputSchema":{"properties":{"repo":{"type":"string"}},"type":"object"},"name":"t"},` +
+			`{"annotations":{"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"d \"q\" → \u003c\u0026\u003e","inputSchema":{"properties":{"repo":{"type":"string"}},"type":"object"},"name":"t"},` +
 			`{"description":"e","inputSchema":{"properties":{},"type":"object"},"name":"u"}]}}` + "\n"
 	}
 	want := []struct{ name, frame string }{
@@ -133,8 +134,9 @@ func keys(m map[string]any) []string {
 
 // Each 2026-07-28 case is sent to this server and compared with what the Python
 // `mcp` 2.3.0 server answered to the same request (testdata/reference-mcp-2.3.0,
-// captured from a one-tool reference server). Errors must match in code, and
-// in message and data where the reference's are not tool-specific. Results may
+// captured from a one-tool reference server). Errors must match in code,
+// message and data, except discover_no_meta: without the envelope it takes the
+// 2025 path, which keeps its own wording ("method not found: <m>"). Results may
 // leave out a reference key only where the 2025 shape already did (isError on
 // success, structuredContent, which runecho has never sent); every protocol key
 // must be there with the reference's value.

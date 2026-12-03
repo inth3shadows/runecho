@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.2] — 2026-12-03
+
+### Changed
+- feat(mcp): serve MCP 2026-07-28 requests alongside the 2025 handshake (#574)
+
 ## [0.91.1] — 2026-11-18
 
 ### Changed

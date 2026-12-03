@@ -184,7 +184,10 @@ func TestModernMatchesPythonReference(t *testing.T) {
 				return
 			}
 			res := resultOf(t, r)
-			refRes := ref["result"].(map[string]any)
+			refRes, ok := ref["result"].(map[string]any)
+			if !ok {
+				t.Fatalf("reference %s has neither an error nor a result object: %v", c.name, ref)
+			}
 			for _, k := range keys(refRes) {
 				if _, ok := res[k]; !ok && !allowedMissing[k] {
 					t.Errorf("result lacks %q (reference keys %v, ours %v)", k, keys(refRes), keys(res))

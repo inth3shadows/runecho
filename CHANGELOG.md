@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.3] — 2026-12-03
+
+### Changed
+- test(mcp): fail cleanly on a malformed reference frame (#576)
+
 ## [0.91.2] — 2026-12-03
 
 ### Changed

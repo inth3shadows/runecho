@@ -46,23 +46,32 @@ var modernMethods = map[string]bool{
 // so the error that refuses it (nil when it is well formed and for a version
 // this server speaks).
 func envelope(params json.RawMessage) (modern bool, refusal *rpcError) {
-	var p struct {
-		Meta map[string]json.RawMessage `json:"_meta"`
+	// Every request passes through here, so skip the decode when the key cannot
+	// be there: JSON can spell "_meta" only literally or with a \u escape.
+	if !bytes.Contains(params, []byte("_meta")) && !bytes.Contains(params, []byte(`\u`)) {
+		return false, nil
 	}
-	if len(params) == 0 || json.Unmarshal(params, &p) != nil {
-		return false, nil // no params object, or no `_meta` object: the 2025 era
+	// Maps, not a struct: a struct tag matches "_META" too, and merges a
+	// repeated key instead of keeping the last one, as the reference does.
+	var top map[string]json.RawMessage
+	if json.Unmarshal(params, &top) != nil {
+		return false, nil // params is not an object: the 2025 era
 	}
-	raw, ok := p.Meta[metaVersion]
+	var meta map[string]json.RawMessage
+	if json.Unmarshal(top["_meta"], &meta) != nil || meta == nil {
+		return false, nil // no `_meta` object: the 2025 era
+	}
+	raw, ok := meta[metaVersion]
 	if !ok {
 		return false, nil
 	}
-	if _, ok := p.Meta[metaCapabilities]; !ok {
+	if _, ok := meta[metaCapabilities]; !ok {
 		return true, &rpcError{Code: -32602, Message: "params._meta is missing the required envelope key(s): " + metaCapabilities}
 	}
 	var ver string
 	// `null` unmarshals into a string as "", so check the token itself.
 	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`)) || json.Unmarshal(raw, &ver) != nil {
-		return true, &rpcError{Code: -32602, Message: "params._meta." + metaVersion + " must be a string"}
+		return true, &rpcError{Code: -32602, Message: "the protocol-version envelope value must be a string"}
 	}
 	if ver != ModernProtocolVersion {
 		return true, &rpcError{Code: codeUnsupportedVer, Message: "Unsupported protocol version",
@@ -78,7 +87,10 @@ func (s *Server) handleModern(req request, refusal *rpcError) response {
 		return response{JSONRPC: "2.0", ID: req.ID, Error: refusal}
 	}
 	if !modernMethods[req.Method] {
-		return s.errResp(req.ID, -32601, "method not found: "+req.Method)
+		// The reference's wording, with the method in data (the 2025 path keeps
+		// its own "method not found: <m>").
+		return response{JSONRPC: "2.0", ID: req.ID,
+			Error: &rpcError{Code: -32601, Message: "Method not found", Data: req.Method}}
 	}
 	switch req.Method {
 	case "server/discover":

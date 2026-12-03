@@ -6,16 +6,23 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// The 2025 frames must not move a byte. The goldens are the installed v0.91.1
-// binary's own output for these requests, captured before any 2026-07-28 code
-// existed (handshake and list methods only, from an empty directory).
+// The 2025 frames must not move a byte. initialize, ping and the 2026-asks-
+// initialize fallback are compared with the installed v0.91.1 binary's own
+// output (testdata/legacy-v0.91.1, captured before any 2026-07-28 code existed).
+// tools/list uses two stub tools rather than the oracle's six, so rewording a
+// tool description does not touch this test; its expected frames pass on master
+// at 195f217 (v0.91.1) as written, so they are that serializer's bytes.
 func TestLegacyFramesByteIdenticalToV0911(t *testing.T) {
 	s := NewServer("runecho", "v0.91.1").WithLogWriter(nil)
-	NewOracle(nil, "").Register(s)
+	noop := func(json.RawMessage) (string, error) { return "", nil }
+	s.Register(Tool{Name: "t", Description: "d", Annotations: oracleAnnotations, Handler: noop,
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"repo": map[string]any{"type": "string"}}}})
+	s.Register(Tool{Name: "u", Description: "e", Handler: noop})
 	in := strings.Join([]string{
 		`{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "p", "version": "0"}}}`,
 		`{"jsonrpc": "2.0", "method": "notifications/initialized"}`,
@@ -29,20 +36,62 @@ func TestLegacyFramesByteIdenticalToV0911(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.SplitAfter(out.String(), "\n")
-	names := []string{"legacy_initialize", "legacy_tools_list", "legacy_ping",
-		"initialize_2026_falls_back", "legacy_tools_list_progress_meta"}
-	if len(got) != len(names)+1 { // SplitAfter leaves a trailing ""
-		t.Fatalf("got %d frames, want %d:\n%s", len(got)-1, len(names), out.String())
-	}
-	for i, n := range names {
-		want, err := os.ReadFile(filepath.Join("testdata", "legacy-v0.91.1", n+".json"))
+	golden := func(n string) string {
+		b, err := os.ReadFile(filepath.Join("testdata", "legacy-v0.91.1", n+".json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got[i] != string(want) {
-			t.Errorf("%s changed:\n got  %s\n want %s", n, got[i], want)
+		return string(b)
+	}
+	list := func(id int) string {
+		return `{"jsonrpc":"2.0","id":` + strconv.Itoa(id) + `,"result":{"tools":[` +
+			`{"annotations":{"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"d","inputSchema":{"properties":{"repo":{"type":"string"}},"type":"object"},"name":"t"},` +
+			`{"description":"e","inputSchema":{"properties":{},"type":"object"},"name":"u"}]}}` + "\n"
+	}
+	want := []struct{ name, frame string }{
+		{"initialize", golden("legacy_initialize")},
+		{"tools/list", list(2)},
+		{"ping", golden("legacy_ping")},
+		{"initialize asking 2026-07-28", golden("initialize_2026_falls_back")},
+		{"tools/list with a progressToken", list(5)},
+	}
+	if len(got) != len(want)+1 { // SplitAfter leaves a trailing ""
+		t.Fatalf("got %d frames, want %d:\n%s", len(got)-1, len(want), out.String())
+	}
+	for i, w := range want {
+		if got[i] != w.frame {
+			t.Errorf("%s changed:\n got  %s\n want %s", w.name, got[i], w.frame)
 		}
 	}
+}
+
+// one drives a single request and returns its one response, failing cleanly
+// (not panicking) on anything else.
+func one(t *testing.T, line string) map[string]any {
+	t.Helper()
+	r := drive(t, line)
+	if len(r) != 1 {
+		t.Fatalf("want 1 response to %s, got %d: %v", line, len(r), r)
+	}
+	return r[0]
+}
+
+func resultOf(t *testing.T, r map[string]any) map[string]any {
+	t.Helper()
+	res, ok := r["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("want a result, got %v", r)
+	}
+	return res
+}
+
+func errorOf(t *testing.T, r map[string]any) map[string]any {
+	t.Helper()
+	e, ok := r["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("want an error, got %v", r)
+	}
+	return e
 }
 
 var modernMeta = map[string]any{
@@ -96,12 +145,13 @@ func TestModernMatchesPythonReference(t *testing.T) {
 		params map[string]any
 	}{
 		{"discover", "server/discover", map[string]any{"_meta": modernMeta}},
-		{"discover_no_meta", "server/discover", map[string]any{}},
+		{"discover_no_meta", "server/discover", map[string]any{}}, // the 2025 path: its own wording
 		{"modern_tools_list", "tools/list", map[string]any{"_meta": modernMeta}},
 		{"modern_tools_call", "tools/call", map[string]any{"name": "echo", "arguments": map[string]any{"text": "hi"}, "_meta": modernMeta}},
 		{"modern_missing_caps", "tools/list", map[string]any{"_meta": metaWith(nil, metaCapabilities)}},
 		{"modern_bad_version", "tools/list", map[string]any{"_meta": metaWith(map[string]any{metaVersion: "2099-01-01"}, "")}},
 		{"modern_legacy_version", "tools/list", map[string]any{"_meta": metaWith(map[string]any{metaVersion: "2025-06-18"}, "")}},
+		{"modern_version_not_string", "tools/list", map[string]any{"_meta": metaWith(map[string]any{metaVersion: 5}, "")}},
 		{"modern_ping", "ping", map[string]any{"_meta": modernMeta}},
 		{"modern_unknown", "nope/x", map[string]any{"_meta": modernMeta}},
 	}
@@ -117,20 +167,13 @@ func TestModernMatchesPythonReference(t *testing.T) {
 			if err := json.Unmarshal(raw, &ref); err != nil {
 				t.Fatal(err)
 			}
-			got := drive(t, frame(t, 1, c.method, c.params))
-			if len(got) != 1 {
-				t.Fatalf("want 1 response, got %d", len(got))
-			}
-			r := got[0]
+			r := one(t, frame(t, 1, c.method, c.params))
 			if refErr, ok := ref["error"].(map[string]any); ok {
-				e, ok := r["error"].(map[string]any)
-				if !ok {
-					t.Fatalf("want an error like %v, got %v", refErr, r)
-				}
+				e := errorOf(t, r)
 				if e["code"] != refErr["code"] {
 					t.Errorf("code %v, reference %v", e["code"], refErr["code"])
 				}
-				if refErr["code"] != float64(-32601) { // -32601's wording is free; the rest must match
+				if c.name != "discover_no_meta" {
 					if e["message"] != refErr["message"] {
 						t.Errorf("message %q, reference %q", e["message"], refErr["message"])
 					}
@@ -140,10 +183,7 @@ func TestModernMatchesPythonReference(t *testing.T) {
 				}
 				return
 			}
-			res, ok := r["result"].(map[string]any)
-			if !ok {
-				t.Fatalf("want a result, got %v", r)
-			}
+			res := resultOf(t, r)
 			refRes := ref["result"].(map[string]any)
 			for _, k := range keys(refRes) {
 				if _, ok := res[k]; !ok && !allowedMissing[k] {
@@ -178,19 +218,40 @@ func TestOtherMetaKeysStayLegacy(t *testing.T) {
 		`{"io.modelcontextprotocol/clientCapabilities":{}}`,
 		`[]`,
 		`"x"`,
+		`null`,
 	} {
-		r := drive(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":`+meta+`}}`)
-		res, ok := r[0]["result"].(map[string]any)
-		if !ok {
-			t.Fatalf("_meta %s: want a result, got %v", meta, r[0])
-		}
+		res := resultOf(t, one(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":`+meta+`}}`))
 		if _, modern := res["resultType"]; modern {
 			t.Errorf("_meta %s was treated as 2026-07-28: %v", meta, keys(res))
 		}
 	}
-	r := drive(t, `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"progressToken":1}}}`)
-	if res, ok := r[0]["result"].(map[string]any); !ok || len(res) != 0 {
-		t.Errorf("2025 ping with a progressToken: %v", r[0])
+	if res := resultOf(t, one(t, `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"progressToken":1}}}`)); len(res) != 0 {
+		t.Errorf("2025 ping with a progressToken: %v", res)
+	}
+}
+
+// Only a key spelled exactly `_meta` carries the envelope, and a repeated key
+// counts once, the last one, as in the reference's JSON parser (#574 review).
+func TestMetaKeyIsExactAndLastWins(t *testing.T) {
+	valid := `{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}`
+	req := func(params string) string {
+		return `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":` + params + `}`
+	}
+	for _, c := range []struct {
+		name, params string
+		modern       bool
+	}{
+		{"upper case _META", `{"_META":` + valid + `}`, false},
+		{"mixed case _Meta", `{"_Meta":` + valid + `}`, false},
+		{"_Meta beside a valid _meta", `{"_meta":` + valid + `,"_Meta":{"io.modelcontextprotocol/protocolVersion":"2099"}}`, true},
+		{"repeated _meta, last empty", `{"_meta":` + valid + `,"_meta":{}}`, false},
+		{"repeated _meta, last valid", `{"_meta":{},"_meta":` + valid + `}`, true},
+		{"escaped key", `{"\u005fmeta":` + valid + `}`, true},
+	} {
+		res := resultOf(t, one(t, req(c.params)))
+		if _, modern := res["resultType"]; modern != c.modern {
+			t.Errorf("%s: modern = %v, want %v (%v)", c.name, modern, c.modern, keys(res))
+		}
 	}
 }
 
@@ -203,13 +264,16 @@ func TestEraIsPerRequest(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":4,"method":"ping"}`,
 	)
-	if _, ok := r[1]["result"].(map[string]any)["resultType"]; !ok {
+	if len(r) != 4 {
+		t.Fatalf("want 4 responses, got %d: %v", len(r), r)
+	}
+	if _, ok := resultOf(t, r[1])["resultType"]; !ok {
 		t.Errorf("modern tools/list after initialize: %v", r[1])
 	}
-	if _, ok := r[2]["result"].(map[string]any)["resultType"]; ok {
+	if _, ok := resultOf(t, r[2])["resultType"]; ok {
 		t.Errorf("2025 tools/list got 2026 keys: %v", r[2])
 	}
-	if res, ok := r[3]["result"].(map[string]any); !ok || len(res) != 0 {
+	if res := resultOf(t, r[3]); len(res) != 0 {
 		t.Errorf("2025 ping: %v", r[3])
 	}
 }
@@ -225,16 +289,13 @@ func TestModernEnvelopeEdgeCases(t *testing.T) {
 		{"no clientInfo is fine", metaWith(nil, metaPrefix+"clientInfo"), 0},
 	}
 	for _, c := range cases {
-		r := drive(t, frame(t, 1, "tools/list", map[string]any{"_meta": c.meta}))
+		r := one(t, frame(t, 1, "tools/list", map[string]any{"_meta": c.meta}))
 		if c.code == 0 {
-			if _, ok := r[0]["result"]; !ok {
-				t.Errorf("%s: want a result, got %v", c.name, r[0])
-			}
+			resultOf(t, r)
 			continue
 		}
-		e, ok := r[0]["error"].(map[string]any)
-		if !ok || e["code"] != c.code {
-			t.Errorf("%s: want error %v, got %v", c.name, c.code, r[0])
+		if e := errorOf(t, r); e["code"] != c.code {
+			t.Errorf("%s: want error %v, got %v", c.name, c.code, r)
 		}
 	}
 	// A notification carrying the envelope gets no reply, in either era.
@@ -245,14 +306,12 @@ func TestModernEnvelopeEdgeCases(t *testing.T) {
 		t.Errorf("a notification with an envelope was answered: %v", r)
 	}
 	// A tool-level failure stays an isError result, now with the 2026 keys.
-	r = drive(t, frame(t, 1, "tools/call", map[string]any{"name": "echo", "arguments": map[string]any{"fail": true}, "_meta": modernMeta}))
-	res, ok := r[0]["result"].(map[string]any)
-	if !ok || res["isError"] != true || res["resultType"] != "complete" {
-		t.Errorf("modern tool failure: %v", r[0])
+	res := resultOf(t, one(t, frame(t, 1, "tools/call", map[string]any{"name": "echo", "arguments": map[string]any{"fail": true}, "_meta": modernMeta})))
+	if res["isError"] != true || res["resultType"] != "complete" {
+		t.Errorf("modern tool failure: %v", res)
 	}
 	// An unknown tool stays a JSON-RPC error.
-	r = drive(t, frame(t, 1, "tools/call", map[string]any{"name": "nope", "_meta": modernMeta}))
-	if e, ok := r[0]["error"].(map[string]any); !ok || e["code"] != float64(-32602) {
-		t.Errorf("modern unknown tool: %v", r[0])
+	if e := errorOf(t, one(t, frame(t, 1, "tools/call", map[string]any{"name": "nope", "_meta": modernMeta}))); e["code"] != float64(-32602) {
+		t.Errorf("modern unknown tool: %v", e)
 	}
 }

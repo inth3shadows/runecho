@@ -18,6 +18,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 )
 
 // ModernProtocolVersion is the one 2026-era revision this server speaks. It is
@@ -46,19 +47,15 @@ var modernMethods = map[string]bool{
 // so the error that refuses it (nil when it is well formed and for a version
 // this server speaks).
 func envelope(params json.RawMessage) (modern bool, refusal *rpcError) {
-	// Every request passes through here, so skip the decode when the key cannot
-	// be there: JSON can spell "_meta" only literally or with a \u escape.
-	if !bytes.Contains(params, []byte("_meta")) && !bytes.Contains(params, []byte(`\u`)) {
-		return false, nil
-	}
-	// Maps, not a struct: a struct tag matches "_META" too, and merges a
-	// repeated key instead of keeping the last one, as the reference does.
-	var top map[string]json.RawMessage
-	if json.Unmarshal(params, &top) != nil {
-		return false, nil // params is not an object: the 2025 era
+	// Every request passes through here, so find `_meta` by scanning params'
+	// top-level keys in place: no other value is decoded or copied, however
+	// large a tools/call's arguments are (#575).
+	rawMeta, found := topLevelValue(params, "_meta")
+	if !found {
+		return false, nil // no params object, or no `_meta` key: the 2025 era
 	}
 	var meta map[string]json.RawMessage
-	if json.Unmarshal(top["_meta"], &meta) != nil || meta == nil {
+	if json.Unmarshal(rawMeta, &meta) != nil || meta == nil {
 		return false, nil // no `_meta` object: the 2025 era
 	}
 	raw, ok := meta[metaVersion]
@@ -135,4 +132,122 @@ type modernToolResult struct {
 	ToolResult
 	ResultType string         `json:"resultType"`
 	Meta       map[string]any `json:"_meta"`
+}
+
+// topLevelValue returns the raw value of key in the JSON object b, matching the
+// key exactly (after unescaping) and taking the last one when it repeats, as
+// encoding/json does for a map. found is false when b is not an object or has
+// no such key. It never decodes another value, and never panics: on input that
+// is not valid JSON it reports not found.
+func topLevelValue(b []byte, key string) (raw []byte, found bool) {
+	i := skipSpace(b, 0)
+	if i >= len(b) || b[i] != '{' {
+		return nil, false
+	}
+	i = skipSpace(b, i+1)
+	if i < len(b) && b[i] == '}' {
+		return nil, false
+	}
+	for i < len(b) {
+		ks := i
+		ke := skipString(b, i)
+		if ke < 0 {
+			return nil, false
+		}
+		match := false
+		if inner := b[ks+1 : ke-1]; bytes.IndexByte(inner, '\\') < 0 {
+			match = string(inner) == key // no allocation: the compiler elides the copy
+		} else {
+			var k string
+			match = json.Unmarshal(b[ks:ke], &k) == nil && k == key
+		}
+		i = skipSpace(b, ke)
+		if i >= len(b) || b[i] != ':' {
+			return nil, false
+		}
+		vs := skipSpace(b, i+1)
+		ve := skipValue(b, vs)
+		if ve < 0 {
+			return nil, false
+		}
+		if match {
+			raw, found = b[vs:ve], true
+		}
+		i = skipSpace(b, ve)
+		if i >= len(b) {
+			return nil, false
+		}
+		switch b[i] {
+		case ',':
+			i = skipSpace(b, i+1)
+		case '}':
+			return raw, found
+		default:
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+func skipSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+// skipString returns the index just past the string starting at b[i], or -1.
+func skipString(b []byte, i int) int {
+	if i >= len(b) || b[i] != '"' {
+		return -1
+	}
+	for j := i + 1; j < len(b); j++ {
+		switch b[j] {
+		case '\\':
+			j++ // the escaped byte (a \u's hex digits are plain bytes)
+		case '"':
+			return j + 1
+		}
+	}
+	return -1
+}
+
+// skipValue returns the index just past the value starting at b[i], or -1.
+func skipValue(b []byte, i int) int {
+	if i >= len(b) {
+		return -1
+	}
+	switch b[i] {
+	case '"':
+		return skipString(b, i)
+	case '{', '[':
+		depth := 0
+		for j := i; j < len(b); j++ {
+			switch b[j] {
+			case '"':
+				e := skipString(b, j)
+				if e < 0 {
+					return -1
+				}
+				j = e - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return j + 1
+				}
+			}
+		}
+		return -1
+	default: // number, true, false, null
+		j := i
+		for j < len(b) && !strings.ContainsRune(",}] \t\n\r", rune(b[j])) {
+			j++
+		}
+		if j == i {
+			return -1
+		}
+		return j
+	}
 }

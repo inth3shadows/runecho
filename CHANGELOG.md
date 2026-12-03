@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.4] — 2026-12-03
+
+### Changed
+- fix(mcp): find _meta without decoding the rest of params (#577)
+
 ## [0.91.3] — 2026-12-03
 
 ### Changed

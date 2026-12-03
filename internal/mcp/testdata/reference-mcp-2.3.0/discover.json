@@ -1,0 +1,1 @@
+{"id": 1, "jsonrpc": "2.0", "result": {"_meta": {"io.modelcontextprotocol/serverInfo": {"name": "ref", "version": ""}}, "cacheScope": "private", "capabilities": {"prompts": {"listChanged": true}, "resources": {"listChanged": true, "subscribe": true}, "tools": {"listChanged": true}}, "resultType": "complete", "supportedVersions": ["2026-07-28"], "ttlMs": 0}}

@@ -208,6 +208,14 @@ func (s *Server) handle(req request) (response, bool) {
 		}
 		return s.errResp(req.ID, -32600, "invalid Request: jsonrpc must be \"2.0\""), true
 	}
+	// A request carrying the 2026-07-28 envelope is answered in that era
+	// (modern.go). A notification needs no answer in either era, so it keeps the
+	// path below.
+	if !isNotification {
+		if modern, refusal := envelope(req.Params); modern {
+			return s.handleModern(req, refusal), true
+		}
+	}
 	switch req.Method {
 	case "initialize":
 		return s.ok(req.ID, s.initResult(req.Params)), !isNotification

@@ -163,6 +163,30 @@ is fully finished.
 All tools are read-only and resolve a repo by its enrolled **name**. The server
 speaks newline-delimited JSON-RPC 2.0 (`initialize`, `tools/list`, `tools/call`).
 
+It also speaks MCP 2026-07-28 (`internal/mcp/modern.go`). A request whose
+`params._meta` carries `io.modelcontextprotocol/protocolVersion` is answered in
+that era; every other request, including all of a 2025 client's, takes the 2025
+path unchanged (pinned byte for byte by `TestLegacyFramesByteIdenticalToV0911`).
+The era is judged per request, not per connection.
+
+- `server/discover` answers `supportedVersions: ["2026-07-28"]`,
+  `capabilities: {tools: {}}`, `ttlMs: 0`, `cacheScope: "private"`,
+  `resultType: "complete"` and the server's name and version under
+  `_meta["io.modelcontextprotocol/serverInfo"]`. Without the envelope it is -32601.
+- `tools/list` and `tools/call` keep their 2025 fields and gain `resultType` and
+  that `_meta`; `tools/list` also gains `ttlMs` and `cacheScope`.
+- An envelope without `clientCapabilities`, or with a non-string version, is
+  -32602. A version other than 2026-07-28 (2025 ones included) is -32022 with
+  `data: {supported, requested}`. Any other method (`initialize`, `ping`,
+  `subscriptions/listen`) is -32601.
+
+The answers follow the Python `mcp` 2.3.0 server, whose frames for the same
+requests are in `internal/mcp/testdata/reference-mcp-2.3.0/` and checked by
+`TestModernMatchesPythonReference`. The one difference: that server decides the
+era per connection and refuses an envelope on a connection that began with
+`initialize`; this one keeps no connection state and serves it. `initialize`
+still answers 2025-06-18 to a client asking for 2026-07-28.
+
 | Tool | Args | Returns |
 |---|---|---|
 | `structure` | `repo`, optional `paths` (globs, `**` crosses directories) + `detail` (`tree`\|`symbols`\|`hashes`\|`full`) | Files + symbols of the live IR, with counts; per-file `refs` list the bare call sites within that file. Scope with `paths` and drop to `detail: "tree"` to keep responses small on a large repo. `symbols` (default) omits each symbol's content hash — 60% of the payload and unread by agents (#224); `hashes` restores it for drift work, though `hash`/`diff`/`status` answer that far more cheaply |

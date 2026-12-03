@@ -47,9 +47,13 @@ var modernMethods = map[string]bool{
 // so the error that refuses it (nil when it is well formed and for a version
 // this server speaks).
 func envelope(params json.RawMessage) (modern bool, refusal *rpcError) {
-	// Every request passes through here, so find `_meta` by scanning params'
-	// top-level keys in place: no other value is decoded or copied, however
-	// large a tools/call's arguments are (#575).
+	// Every request passes through here. JSON can spell "_meta" only literally
+	// or with a \u escape, so most requests are settled by two byte searches;
+	// the rest are scanned in place, decoding or copying no value but `_meta`,
+	// however large a tools/call's arguments are (#575).
+	if !bytes.Contains(params, []byte("_meta")) && !bytes.Contains(params, []byte(`\u`)) {
+		return false, nil
+	}
 	rawMeta, found := topLevelValue(params, "_meta")
 	if !found {
 		return false, nil // no params object, or no `_meta` key: the 2025 era
@@ -137,8 +141,9 @@ type modernToolResult struct {
 // topLevelValue returns the raw value of key in the JSON object b, matching the
 // key exactly (after unescaping) and taking the last one when it repeats, as
 // encoding/json does for a map. found is false when b is not an object or has
-// no such key. It never decodes another value, and never panics: on input that
-// is not valid JSON it reports not found.
+// no such key. It never decodes another value. b must already be valid JSON
+// (the serve loop has decoded the whole frame before any of this runs): on
+// other input it never panics or loops, but its answer means nothing.
 func topLevelValue(b []byte, key string) (raw []byte, found bool) {
 	i := skipSpace(b, 0)
 	if i >= len(b) || b[i] != '{' {

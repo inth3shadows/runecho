@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.7] — 2026-12-23
+
+### Changed
+- perf(snapshot): write only changed files to the store after an edit (#585)
+
 ## [0.91.6] — 2026-12-23
 
 ### Changed

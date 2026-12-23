@@ -217,7 +217,7 @@ func Run(symbols map[string]struct{}, ignorePath string, diffs []FileDiff) []Vio
 			if dot && startsUpper(ref.Name) {
 				continue
 			}
-			if lang == LangJS && isJSPlatformGlobal(ref) {
+			if lang == LangJS && isJSPlatformGlobal(fd.Path, ref) {
 				continue
 			}
 			if matchesIgnoreGlob(ref.Name, ignoreGlobs) {

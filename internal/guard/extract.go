@@ -1514,7 +1514,8 @@ func appendTypeRefs(refs []Ref, seen map[string]struct{}, scan string, lineNo in
 type Ref struct {
 	Name   string
 	LineNo int
-	// InType is set when the first use found was a TypeScript type annotation.
+	// InType is set when every use found reads as `name: Type`. In TypeScript that
+	// is nearly always an annotation, but an object property looks the same.
 	InType bool
 }
 
@@ -1567,6 +1568,8 @@ func extractRefs(lang Lang, lines []AddedLine, openSeed func(lineNo int) string,
 	// sufficient and safe. Reset on a diff-hunk gap alongside `open`, since brace
 	// continuity can't be assumed across a gap.
 	inIface := false
+	// inType holds the names seen so far only in `name: Type` position.
+	inType := map[string]struct{}{}
 	// pyBraceDepth counts unclosed `{`/`}` nesting carried across lines, for
 	// Python only. appendConstRefs' statement-start check can't see past its own
 	// line, so a dict key on its own line inside a still-open multi-line dict
@@ -1785,6 +1788,14 @@ func extractRefs(lang Lang, lines []AddedLine, openSeed func(lineNo int) string,
 				continue
 			}
 			if _, dup := seen[name]; dup {
+				if _, ok := inType[name]; ok { // an annotation came first; this is a call
+					delete(inType, name)
+					for i := range refs {
+						if refs[i].Name == name {
+							refs[i].InType = false
+						}
+					}
+				}
 				continue
 			}
 			seen[name] = struct{}{}
@@ -1811,7 +1822,11 @@ func extractRefs(lang Lang, lines []AddedLine, openSeed func(lineNo int) string,
 			case LangPython:
 				refs = appendConstRefs(refs, seen, scan, l.LineNo, builtins, defs, pyCtx)
 			case LangJS:
+				n := len(refs)
 				refs = appendTypeRefs(refs, seen, scan, l.LineNo)
+				for _, r := range refs[n:] {
+					inType[r.Name] = struct{}{}
+				}
 			}
 		}
 	}

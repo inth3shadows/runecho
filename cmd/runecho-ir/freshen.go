@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/inth3shadows/runecho/internal/doctor"
 	"github.com/inth3shadows/runecho/internal/gitutil"
 	"github.com/inth3shadows/runecho/internal/store"
 	"github.com/inth3shadows/runecho/internal/version"
@@ -223,30 +224,35 @@ func freshenLocked(gitDir string, w io.Writer) int {
 		freshenLine(w, "installed %s is up to date with origin's %s", installed, newest)
 		return ExitOK
 	}
+	// From here on a newer release exists, and anything but installing it is a
+	// failure doctor reports.
+	notUpdated := func(format string, a ...any) {
+		freshenLine(w, doctor.FreshenNotUpdated+format, a...)
+	}
 
 	ctx, cancel = context.WithTimeout(context.Background(), fetchTimeout)
 	err = gitutil.Fetch(ctx, gitDir, "origin")
 	cancel()
 	if err != nil {
-		freshenLine(w, "installed %s is behind %s, but fetching origin failed, skipped: %v", installed, newest, err)
+		notUpdated("installed %s is behind %s, but fetching origin failed, skipped: %v", installed, newest, err)
 		return ExitOK
 	}
 	// Fail closed: a tag that is not on origin's default branch is not a release
 	// this box takes, whoever pushed it.
 	ref, err := gitutil.RemoteDefaultRef(gitDir, "origin")
 	if err != nil {
-		freshenLine(w, "cannot resolve origin's default branch, skipped: %v", err)
+		notUpdated("cannot resolve origin's default branch, skipped: %v", err)
 		return ExitOK
 	}
 	contained, err := gitutil.Contains(gitDir, sha, ref)
 	if err != nil || !contained {
-		freshenLine(w, "tag %s (%.12s) is not contained in %s; skipped (err=%v)", newest, sha, ref, err)
+		notUpdated("tag %s (%.12s) is not contained in %s; skipped (err=%v)", newest, sha, ref, err)
 		return ExitOK
 	}
 
 	goDir := resolveGoDir(fzLookPath, fzGoroot(), fileExists)
 	if goDir == "" {
-		freshenLine(w, "installed %s is behind %s, but no go toolchain was found (PATH, GOROOT, or %v) — add PATH=… to the crontab/plist", installed, newest, goCandidateDirs)
+		notUpdated("installed %s is behind %s, but no go toolchain was found (PATH, GOROOT, or %v) — add PATH=… to the crontab/plist", installed, newest, goCandidateDirs)
 		return ExitOK
 	}
 
@@ -254,7 +260,7 @@ func freshenLocked(gitDir string, w io.Writer) int {
 	// about FIXED names another user can pre-create.
 	tmp, err := os.MkdirTemp("", "runecho-freshen-*")
 	if err != nil {
-		freshenLine(w, "cannot create a build dir, skipped: %v", err)
+		notUpdated("cannot create a build dir, skipped: %v", err)
 		return ExitOK
 	}
 	defer os.RemoveAll(tmp)
@@ -262,22 +268,22 @@ func freshenLocked(gitDir string, w io.Writer) int {
 	err = gitutil.Export(ctx, gitDir, sha, tmp)
 	cancel()
 	if err != nil {
-		freshenLine(w, "exporting %s failed, skipped: %v", newest, err)
+		notUpdated("exporting %s failed, skipped: %v", newest, err)
 		return ExitOK
 	}
 	if !isRunechoTree(tmp) {
-		freshenLine(w, "the tree at %s is not the runecho source; refused", newest)
+		notUpdated("the tree at %s is not the runecho source; refused", newest)
 		return ExitOK
 	}
 
 	if err := vcRunInstall(tmp, binDir, newest, goDir); err != nil {
-		freshenLine(w, "reinstall of %s FAILED: %v", newest, err)
+		notUpdated("reinstall of %s FAILED: %v", newest, err)
 		return ExitOK
 	}
 	// A zero exit is not proof the stamp moved; re-read the just-built binary.
 	now := vcReadStamp(self)
 	if now == "" || versionBehind(now, newest) {
-		freshenLine(w, "reinstall reported success but the binary still says %s (want %s)", disp(now), newest)
+		notUpdated("reinstall reported success but the binary still says %s (want %s)", disp(now), newest)
 		return ExitOK
 	}
 	freshenLine(w, "installed %s is behind origin's %s — reinstalled, now %s", installed, newest, now)

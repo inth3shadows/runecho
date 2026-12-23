@@ -164,9 +164,11 @@ GRAMMAR_TAGS="grammar_subset grammar_subset_python grammar_subset_javascript gra
 RUNECHO_VERSION="${RUNECHO_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 VERSION_LDFLAGS="-X github.com/inth3shadows/runecho/internal/version.Version=$RUNECHO_VERSION"
 
+# -buildvcs=false: freshen builds in a temp dir, and a stray .git above it would
+# otherwise fail the build. Nothing reads that stamp; the version is set above.
 for cmd in runecho-ir runecho-mcp runecho-guard; do
   echo "Building $cmd..."
-  go build -tags "$GRAMMAR_TAGS" -ldflags "$VERSION_LDFLAGS" -o "$BIN_DIR/$cmd$EXE" "./cmd/$cmd"
+  go build -buildvcs=false -tags "$GRAMMAR_TAGS" -ldflags "$VERSION_LDFLAGS" -o "$BIN_DIR/$cmd$EXE" "./cmd/$cmd"
   echo "  Built: $BIN_DIR/$cmd$EXE"
 done
 

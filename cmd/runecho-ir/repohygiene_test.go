@@ -71,3 +71,47 @@ func hasMainPackage(t *testing.T, dir string) bool {
 	}
 	return false
 }
+
+// TestInstallIgnoresStrayGitDir: freshen builds in a temp dir, and an empty .git
+// folder above it made every build fail with "error obtaining VCS status".
+func TestInstallIgnoresStrayGitDir(t *testing.T) {
+	for _, tool := range []string{"bash", "go", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not available")
+		}
+	}
+	script, err := os.ReadFile(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	tree, bin := filepath.Join(base, "build"), filepath.Join(base, "bin")
+	files := map[string]string{"install.sh": string(script), "go.mod": "module github.com/inth3shadows/runecho\n\ngo 1.26\n"}
+	names := []string{"runecho-ir", "runecho-mcp", "runecho-guard"}
+	for _, name := range names {
+		files["cmd/"+name+"/main.go"] = "package main\n\nfunc main() {}\n"
+	}
+	for name, content := range files {
+		path := filepath.Join(tree, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(base, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join(tree, "install.sh"))
+	cmd.Dir = tree
+	cmd.Env = append(os.Environ(), "RUNECHO_BIN_DIR="+bin, "RUNECHO_VERSION=v0.0.1", "GOFLAGS=")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install.sh: %v\n%s", err, out)
+	}
+	for _, name := range names {
+		if _, err := exec.LookPath(filepath.Join(bin, name)); err != nil {
+			t.Errorf("not built: %v", err)
+		}
+	}
+}

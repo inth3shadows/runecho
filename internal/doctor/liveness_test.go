@@ -95,6 +95,26 @@ func TestClassifyFreshenLog_RecentIsOK(t *testing.T) {
 	}
 }
 
+// A job that runs every hour and fails every time is not healthy.
+func TestClassifyFreshenLog_NotUpdatedIsWarn(t *testing.T) {
+	failed := "2026-11-06T13:32:00Z freshen: " + FreshenNotUpdated + "reinstall of v0.91.7 FAILED: exit status 1\n"
+	r := classify(failed, false, nil)
+	if r.Status != Warn {
+		t.Fatalf("status = %q, want warn: %s", r.Status, r.Detail)
+	}
+	if !strings.Contains(r.Detail, "v0.91.7 FAILED") || !strings.Contains(r.Detail, logPath) {
+		t.Errorf("detail %q should give the error and the log path", r.Detail)
+	}
+	if r.Remedy == "" || r.Remedy == freshenRemedy {
+		t.Errorf("remedy %q should not say the job is not running", r.Remedy)
+	}
+	// Only the newest run counts.
+	r = classify(failed+"2026-11-06T13:40:00Z freshen: installed v0.91.7 is up to date\n", false, nil)
+	if r.Status != OK {
+		t.Errorf("status = %q after a later good run, want ok", r.Status)
+	}
+}
+
 // The #553 incident: the last tick was 2026-10-28T09:30Z, nine days earlier.
 func TestClassifyFreshenLog_StaleIsWarn(t *testing.T) {
 	r := classify("2026-10-28T09:30:00Z freshen: reinstalled, now v0.85.4\n"+reindexLine+"\n", false, nil)

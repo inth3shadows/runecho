@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inth3shadows/runecho/internal/doctor"
 	"github.com/inth3shadows/runecho/internal/store"
 )
 
@@ -272,6 +273,42 @@ func TestFreshen_ReinstallThatDidNotAdvanceIsReported(t *testing.T) {
 	vcReadStamp = func(string) string { return "v0.16.1" }
 	if out := freshenOut(t, clone); !strings.Contains(out, "still says v0.16.1") {
 		t.Errorf("a build that did not move the stamp must be reported:\n%s", out)
+	}
+}
+
+// Every run that found a newer release and did not install it is marked, so
+// doctor can warn; no other run is.
+func TestFreshen_NotUpdatedIsMarked(t *testing.T) {
+	cases := []struct {
+		name, installed string
+		install         error
+		stamp           string
+		noGo, want      bool
+	}{
+		{name: "build fails", installed: "v0.16.1", install: errors.New("exit status 1"), want: true},
+		{name: "stamp did not move", installed: "v0.16.1", stamp: "v0.16.1", want: true},
+		{name: "no go toolchain", installed: "v0.16.1", noGo: true, want: true},
+		{name: "installed", installed: "v0.16.1", stamp: "v0.17.0"},
+		{name: "up to date", installed: "v0.17.0"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clone := clonedRunechoRepo(t, "v0.17.0")
+			withSeams(t, tc.installed)
+			vcRunInstall = func(top, binDir, ver, goDir string) error { return tc.install }
+			vcReadStamp = func(string) string { return tc.stamp }
+			if tc.noGo {
+				origGoroot, origCands := fzGoroot, goCandidateDirs
+				fzLookPath = func(string) (string, error) { return "", errors.New("not found") }
+				fzGoroot = func() string { return "" }
+				goCandidateDirs = nil
+				t.Cleanup(func() { fzGoroot, goCandidateDirs = origGoroot, origCands })
+			}
+			out := freshenOut(t, clone)
+			if got := strings.Contains(out, " freshen: "+doctor.FreshenNotUpdated); got != tc.want {
+				t.Errorf("marked = %v, want %v:\n%s", got, tc.want, out)
+			}
+		})
 	}
 }
 

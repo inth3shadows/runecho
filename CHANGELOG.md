@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.6] — 2026-12-23
+
+### Changed
+- feat(guard): record which step a timed-out index refresh was in (#584)
+
 ## [0.91.5] — 2026-12-23
 
 ### Changed

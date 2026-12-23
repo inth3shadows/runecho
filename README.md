@@ -11,10 +11,10 @@
 [![macOS](https://img.shields.io/badge/macOS-supported-blue.svg)](#quick-start)
 [![Linux](https://img.shields.io/badge/Linux-supported-blue.svg)](#quick-start)
 
-**Your AI agent calls a function that doesn't exist. RunEcho stops the edit before it's written** —
-not after the build fails. It runs as a `PreToolUse` hook, checks every
-`Edit`/`Write` against the symbols your code actually declares, and asks you
-first when a reference has nothing behind it:
+**Your AI agent calls a function that doesn't exist. RunEcho flags it before the edit
+is written** — not after the build fails. It runs as a `PreToolUse` hook, checks
+every `Edit`/`Write` against the symbols your code actually declares, and asks
+you first when a reference has nothing behind it:
 
 ```text
 [runecho-guard] 1 symbol reference(s) not found in the indexed code — possible hallucination:
@@ -22,10 +22,11 @@ first when a reference has nothing behind it:
 Approve if these are legitimate (new/local/dynamic, or an intended removal).
 ```
 
-- **Deterministic.** A parse and a lookup, not a model: the same edit gets the
-  same verdict on every run, machine and agent. No LLM, no API keys, no network.
-- **Free in context.** A clean check writes nothing; only an edit it stops costs
-  anything (~100 tokens). ~12 ms, no build, no language server.
+- **Deterministic.** A parse and a lookup, not a model: the same edit against
+  the same files, index, version and settings gets the same verdict on every run
+  and machine. No LLM, no API keys, no network.
+- **Free in context.** A clean check on a fresh index writes nothing; an edit it
+  flags costs ~100 tokens. ~12 ms, no build, no language server.
 - **Honest about its reach.** It reads bare calls, constants and type
   references, which caught 4 of 9 real hallucinations in our benchmark; the
   other 5 need receiver types and are out of scope by design. One layer, like a
@@ -33,19 +34,22 @@ Approve if these are legitimate (new/local/dynamic, or an intended removal).
 
 ## How Well It Works
 
-**The same code produces the same answer.** Every check is a parse and a lookup,
-so the verdict is identical on every run, every machine, and every agent — there
-is no model to sample from and nothing to re-roll. That is what makes it a gate
-rather than an opinion: it is **model-free and vendor-neutral** — no LLM, no API
-keys, no network, no build, no language server.
+**The same inputs produce the same answer.** Every check is a parse and a lookup,
+so given the same version, settings, index and files on disk, the verdict is
+identical on every run and every machine — there is no model to sample from and
+nothing to re-roll. That is what makes it a gate rather than an opinion: it is
+**model-free and vendor-neutral** — no LLM, no API keys, no network, no build, no
+language server. Cursor does not enforce an ask, so there the guard denies
+instead (see [Configuration](TECHNICAL.md#configuration)).
 
-**The guard costs zero context tokens** — measured, not asserted: a clean check
-writes nothing at all, and only an edit it actually stops costs anything (~100
-tokens). It is a `PreToolUse` hook, so the agent never spends context deciding
-whether to call it. The oracle MCP server is a separate surface and is *not*
-free — its tool schemas cost ~968 tokens at session start, and `structure`
-unscoped is expensive enough to be worth scoping. Every number, including the
-unflattering ones, is in [bench/TOKEN-COST.md](bench/TOKEN-COST.md).
+**A clean check on a fresh index costs zero context tokens** — measured, not
+asserted: it writes nothing at all, and an edit the guard flags costs ~100
+tokens. When the guard can't check properly, for example because the index is
+stale or the repo isn't enrolled, it may add a short note saying so. The guard is
+a `PreToolUse` hook, so the agent never spends context deciding whether to call
+it. The oracle MCP server is a separate surface and is *not* free — its tool
+schemas cost ~968 tokens at session start, and `structure` unscoped is expensive
+enough to be worth scoping. Every number, including the unflattering ones, is in [bench/TOKEN-COST.md](bench/TOKEN-COST.md).
 
 **How often it's wrong, measured against git history, not approvals.** A
 user's approve-anyway rate turned out to have no variance to measure — 308 of
@@ -70,14 +74,18 @@ corpus of real model hallucinations, that catches **4 of 9** (N=15 hand-verified
 cases mined from live session transcripts, each backed by a compiler or runtime
 error as independent ground truth). The other 5 are qualified positions —
 `df.groupby(…)`, `tree.Root()` — which need receiver-type resolution and are out
-of scope by design. The numbers, including the misses, are in
-[bench/FINDINGS.md](bench/FINDINGS.md).
+of scope by design. (One qualified form is checked: a Go call into a package of
+the same repo.) The numbers, including the misses, are in
+[bench/FINDINGS.md](bench/FINDINGS.md). It also checks that a name exists
+*somewhere* in the indexed code, not that it is imported or in scope on that
+line: by default, a call to a function defined elsewhere in your repo that you
+forgot to import passes.
 
 That is the honest shape of the thing: **one cheap layer against AI coding
-mistakes — not the whole answer.** A narrow, fast, certain check that runs before
-the write, not a system that makes your agent correct. Run it the way you run a
-type checker — one layer that removes one class of mistake completely, alongside
-the tests and review that catch the rest.
+mistakes — not the whole answer.** A narrow, fast, repeatable check that runs
+before the write, not a system that makes your agent correct. Run it the way you run a
+type checker — one layer that flags one class of mistake early, alongside the
+tests and review that catch the rest.
 
 ## Why RunEcho Exists
 
@@ -238,11 +246,13 @@ not general-purpose code intelligence.
   edit time — the guard's reference checks exist for Go, JS/TS, and Python only.
 - The guard validates **unqualified** references: bare **calls** (`foo(...)`),
   bare **type annotations** (`x: SomeType`), and SCREAMING_SNAKE **constant**
-  references. It does **not** flag **qualified** references (`obj.method(...)`,
-  `pkg.Thing`, `x.attr`) — those would need receiver-type resolution, semantic
-  analysis RunEcho deliberately avoids. This boundary is measured, not asserted:
-  see [`bench/FINDINGS.md`](bench/FINDINGS.md), where a corpus of real
-  transcript-observed hallucinations places the guard's catch-rate by reference
+  references. By default it does **not** flag **qualified** references
+  (`obj.method(...)`, `x.attr`) — those would need receiver-type resolution,
+  semantic analysis RunEcho deliberately avoids. The exception is a Go call
+  `pkg.Name()` into a package of the same repo, which can be flagged when `Name`
+  is not in the index (`RUNECHO_GUARD_QUALIFIED=0` turns that off). This boundary
+  is measured, not asserted: see [`bench/FINDINGS.md`](bench/FINDINGS.md), where a
+  corpus of real transcript-observed hallucinations places the guard's catch-rate by reference
   position (the qualified positions are the deliberate gap).
 - Snapshots, diffs, and hash queries are local and deterministic. There is no
   semantic search, embedding index, or hosted control plane here.

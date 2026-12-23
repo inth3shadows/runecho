@@ -39,19 +39,17 @@ so given the same version, settings, index and files on disk, the verdict is
 identical on every run and every machine — there is no model to sample from and
 nothing to re-roll. That is what makes it a gate rather than an opinion: it is
 **model-free and vendor-neutral** — no LLM, no API keys, no network, no build, no
-language server. The one difference by agent is Cursor, which does not enforce an
-ask: there the guard denies instead, and skips findings on lines a whole-file
-write left unchanged.
+language server. Cursor does not enforce an ask, so there the guard denies
+instead (see [Configuration](TECHNICAL.md#configuration)).
 
 **A clean check on a fresh index costs zero context tokens** — measured, not
 asserted: it writes nothing at all, and an edit the guard flags costs ~100
-tokens. Two short notes are the exceptions: an index more than 24 hours old adds
-one line to each unflagged edit until it is reindexed, and the first edit in a
-git repo that isn't enrolled gets a one-time notice. The guard is a `PreToolUse`
-hook, so the agent never spends context deciding whether to call it. The oracle MCP server is a separate surface and is *not*
-free — its tool schemas cost ~968 tokens at session start, and `structure`
-unscoped is expensive enough to be worth scoping. Every number, including the
-unflattering ones, is in [bench/TOKEN-COST.md](bench/TOKEN-COST.md).
+tokens. When the guard can't check properly, for example because the index is
+stale or the repo isn't enrolled, it may add a short note saying so. The guard is
+a `PreToolUse` hook, so the agent never spends context deciding whether to call
+it. The oracle MCP server is a separate surface and is *not* free — its tool
+schemas cost ~968 tokens at session start, and `structure` unscoped is expensive
+enough to be worth scoping. Every number, including the unflattering ones, is in [bench/TOKEN-COST.md](bench/TOKEN-COST.md).
 
 **How often it's wrong, measured against git history, not approvals.** A
 user's approve-anyway rate turned out to have no variance to measure — 308 of
@@ -250,11 +248,11 @@ not general-purpose code intelligence.
   bare **type annotations** (`x: SomeType`), and SCREAMING_SNAKE **constant**
   references. By default it does **not** flag **qualified** references
   (`obj.method(...)`, `x.attr`) — those would need receiver-type resolution,
-  semantic analysis RunEcho deliberately avoids. The one exception is a Go call
-  `pkg.Name()` into a package of the same repo, flagged when `Name` is defined
-  nowhere in the index (`RUNECHO_GUARD_QUALIFIED=0` turns it off). This
-  boundary is measured, not asserted: see [`bench/FINDINGS.md`](bench/FINDINGS.md), where a corpus of real
-  transcript-observed hallucinations places the guard's catch-rate by reference
+  semantic analysis RunEcho deliberately avoids. The exception is a Go call
+  `pkg.Name()` into a package of the same repo, which can be flagged when `Name`
+  is not in the index (`RUNECHO_GUARD_QUALIFIED=0` turns that off). This boundary
+  is measured, not asserted: see [`bench/FINDINGS.md`](bench/FINDINGS.md), where a
+  corpus of real transcript-observed hallucinations places the guard's catch-rate by reference
   position (the qualified positions are the deliberate gap).
 - Snapshots, diffs, and hash queries are local and deterministic. There is no
   semantic search, embedding index, or hosted control plane here.

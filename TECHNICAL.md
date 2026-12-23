@@ -213,8 +213,9 @@ hallucinated API. Three modes share the same validation core (`verifyEdit`,
   `Edit|Write|MultiEdit`. Reads the tool-call JSON on stdin, validates the new
   content, and answers via the `hookSpecificOutput` contract: unresolved symbols
   → `permissionDecision: "ask"` with the violation list as the reason. The guard
-  never auto-approves — on a clean check it emits nothing and defers to the
-  normal permission flow.
+  never auto-approves — on a clean check it makes no permission decision and
+  defers to the normal permission flow. It may attach a note when it can't check
+  properly, such as a stale index or a repo that isn't enrolled.
 - **Protocol mode** (`--protocol`). The surface-agnostic one: an edit on stdin,
   a versioned verdict document on stdout. See below.
 
@@ -224,8 +225,8 @@ helpers don't false-positive), then flag unresolved references that appear in
 neither the IR, the new definitions, the per-language builtin sets, nor
 `.runechoguardignore` (one literal symbol or glob pattern per line — `track*`
 allowlists a whole family of bare global names — `#` comments, at the repo
-root). Three reference shapes are checked, all unqualified — `Foo(`, never
-`pkg.Foo(`:
+root). This check reads three reference shapes, all unqualified — `Foo(`, never
+`pkg.Foo(`, which the same-repo qualified check below covers for Go:
 
 - **bare calls** — `Foo(x)`, including generic instantiations (`Foo[int](x)` in
   Go, `Foo<T>(x)` in TS/JS)
@@ -275,7 +276,7 @@ change date is only valid for combinations that involve none of them.
 | E1 dangling refs | `RUNECHO_GUARD_DANGLING` | The edit deletes a symbol definition other files still reference |
 | Dropped import | `RUNECHO_GUARD_DROPPED_IMPORT` | The edit removes an import that is still used below it |
 | E5 duplicate symbol | — | **Retired in #414**: 0 true positives in 139 asks, and its only reachable language was Go, where the compiler already rejects a redeclaration. `RUNECHO_GUARD_DUPLICATE` is inert. The protocol still lists `duplicate-symbol` (always `skipped`, reason `retired`) until protocol 2 |
-| Same-repo qualified | `RUNECHO_GUARD_QUALIFIED` (default **ON**; `=0` disables) | (Go) `pkg.Foo()` where `pkg` is an internal package of this module and has no `Foo` |
+| Same-repo qualified | `RUNECHO_GUARD_QUALIFIED` (default **ON**; `=0` disables) | (Go) `pkg.Foo()` where `pkg` is an internal package of this module and no `Foo` is found in the index. A `Foo` in another package of the repo is enough to pass |
 | Dependency qualified | `RUNECHO_GUARD_DEPS_GO` (default off) | (Go) `http.Gett()` where the imported external/stdlib package has no such export. Abstains under `go.work`, behind a `replace`, or when the package is not in the module cache |
 | File-scope resolution | `RUNECHO_GUARD_FILESCOPE` | (Python) A name that resolves repo-wide but not inside *this* file — the "real symbol, wrong scope" case |
 | Edit-scope contract | `RUNECHO_GUARD_CONTRACT` | The edit falls outside the session's active contract (#12 D1/D2). Asked once per file per activation: after this session approves an out-of-scope edit to a file, later edits to that file are silent (#209) |
@@ -1389,9 +1390,10 @@ which member changed.
   honors `RUNECHO_GENERATE_TIMEOUT` (a Go duration like `5m`, or `off`/`none`/`0`
   to disable the bound). The MCP server keeps the fixed 30s budget — repos that
   large should be enrolled with a `--cap` instead.
-- **The guard checks bare calls only.** Qualified calls (`pkg.Foo()`,
-  `obj.method()`) are assumed external and skipped; dynamically-assigned
-  callables can't be resolved statically. It catches the common hallucination
+- **By default the guard checks bare references, not qualified ones.** Qualified
+  calls (`pkg.Foo()`, `obj.method()`) are assumed external and skipped, except a
+  Go call into a package of the same module; dynamically-assigned callables can't
+  be resolved statically. It catches the common hallucination
   shape, not every possible one.
 - **Hashes are byte-level.** Line-ending differences (`LF` vs `CRLF`) change
   file hashes and therefore root hashes. Cross-machine determinism depends on

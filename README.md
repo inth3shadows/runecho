@@ -11,10 +11,10 @@
 [![macOS](https://img.shields.io/badge/macOS-supported-blue.svg)](#quick-start)
 [![Linux](https://img.shields.io/badge/Linux-supported-blue.svg)](#quick-start)
 
-**Your AI agent calls a function that doesn't exist. RunEcho stops the edit before it's written** —
-not after the build fails. It runs as a `PreToolUse` hook, checks every
-`Edit`/`Write` against the symbols your code actually declares, and asks you
-first when a reference has nothing behind it:
+**Your AI agent calls a function that doesn't exist. RunEcho flags it before the edit
+is written** — not after the build fails. It runs as a `PreToolUse` hook, checks
+every `Edit`/`Write` against the symbols your code actually declares, and asks
+you first when a reference has nothing behind it:
 
 ```text
 [runecho-guard] 1 symbol reference(s) not found in the indexed code — possible hallucination:
@@ -22,9 +22,10 @@ first when a reference has nothing behind it:
 Approve if these are legitimate (new/local/dynamic, or an intended removal).
 ```
 
-- **Deterministic.** A parse and a lookup, not a model: the same edit gets the
-  same verdict on every run, machine and agent. No LLM, no API keys, no network.
-- **Free in context.** A clean check writes nothing; only an edit it stops costs
+- **Deterministic.** A parse and a lookup, not a model: the same edit against
+  the same index gets the same verdict on every run, machine and agent. No LLM,
+  no API keys, no network.
+- **Free in context.** A clean check writes nothing; only an edit it flags costs
   anything (~100 tokens). ~12 ms, no build, no language server.
 - **Honest about its reach.** It reads bare calls, constants and type
   references, which caught 4 of 9 real hallucinations in our benchmark; the
@@ -33,14 +34,15 @@ Approve if these are legitimate (new/local/dynamic, or an intended removal).
 
 ## How Well It Works
 
-**The same code produces the same answer.** Every check is a parse and a lookup,
-so the verdict is identical on every run, every machine, and every agent — there
-is no model to sample from and nothing to re-roll. That is what makes it a gate
-rather than an opinion: it is **model-free and vendor-neutral** — no LLM, no API
-keys, no network, no build, no language server.
+**The same inputs produce the same answer.** Every check is a parse and a lookup,
+so given the same version, settings and index, the verdict is identical on every
+run, every machine, and every agent — there is no model to sample from and
+nothing to re-roll. That is what makes it a gate rather than an opinion: it is
+**model-free and vendor-neutral** — no LLM, no API keys, no network, no build, no
+language server.
 
 **The guard costs zero context tokens** — measured, not asserted: a clean check
-writes nothing at all, and only an edit it actually stops costs anything (~100
+writes nothing at all, and only an edit it flags costs anything (~100
 tokens). It is a `PreToolUse` hook, so the agent never spends context deciding
 whether to call it. The oracle MCP server is a separate surface and is *not*
 free — its tool schemas cost ~968 tokens at session start, and `structure`
@@ -71,13 +73,15 @@ cases mined from live session transcripts, each backed by a compiler or runtime
 error as independent ground truth). The other 5 are qualified positions —
 `df.groupby(…)`, `tree.Root()` — which need receiver-type resolution and are out
 of scope by design. The numbers, including the misses, are in
-[bench/FINDINGS.md](bench/FINDINGS.md).
+[bench/FINDINGS.md](bench/FINDINGS.md). It also checks that a name exists
+*somewhere* in the indexed code, not that it is imported or in scope on that
+line: a call to a real function you forgot to import passes.
 
 That is the honest shape of the thing: **one cheap layer against AI coding
-mistakes — not the whole answer.** A narrow, fast, certain check that runs before
-the write, not a system that makes your agent correct. Run it the way you run a
-type checker — one layer that removes one class of mistake completely, alongside
-the tests and review that catch the rest.
+mistakes — not the whole answer.** A narrow, fast, repeatable check that runs
+before the write, not a system that makes your agent correct. Run it the way you run a
+type checker — one layer that flags one class of mistake early, alongside the
+tests and review that catch the rest.
 
 ## Why RunEcho Exists
 

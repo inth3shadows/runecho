@@ -36,8 +36,8 @@ func twoWorktrees(t *testing.T) (wt1, wt2 string) {
 	t.Setenv("RUNECHO_HOME", home)
 	t.Setenv("RUNECHO_DEBUG", "")
 	enrollForRefresh(t, home, wt1)
-	if got := refreshIRForFile(filepath.Join(wt1, "a.go")); got != "bootstrapped" {
-		t.Fatalf("setup refresh = %q, want bootstrapped", got)
+	if got := refreshIRForFile(filepath.Join(wt1, "a.go")); got != "build-start" {
+		t.Fatalf("setup refresh = %q, want build-start", got)
 	}
 	return wt1, wt2
 }

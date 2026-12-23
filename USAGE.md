@@ -329,11 +329,15 @@ new state instead of the old one.
 > records this hook is the only source of. Re-run
 > `install.sh --print-hook-config` for the current snippet.
 >
-> **First edit in a repo can pause.** If the repo has no `.ai/ir.json` yet, this
-> hook builds the whole index once before returning, which on a large tree can
-> take several seconds (it gives up at 30). It is silent while it works. Every
-> edit after that is incremental. Run `runecho-ir repo reindex <name>` once after
-> enrolling to pay that cost up front instead.
+> **The first edit in a new worktree starts a build in the background.** A
+> worktree with no `.ai/ir.json` needs its whole tree read once, which on a large
+> repo takes longer than the hook has. The hook starts that build and returns.
+> Until it finishes, names from recent edits there can still be flagged. The same
+> short build follows a merge, rebase, branch switch or commit, at the next edit,
+> so names it brought in are known. It stops after 5 minutes; set
+> `RUNECHO_GENERATE_TIMEOUT` to change that. After a failure it waits 10 minutes
+> before trying again, then an hour. An enrolled subfolder of a larger repo, and
+> Windows, still build inside the hook.
 >
 > If you end up with both wired anyway it is handled, not fatal: Claude Code runs
 > every matching hook, so the recorder fires twice, and the second fire sees the

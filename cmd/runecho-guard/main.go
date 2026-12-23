@@ -84,6 +84,7 @@ import (
 	"github.com/inth3shadows/runecho/internal/dirstate"
 	"github.com/inth3shadows/runecho/internal/gitutil"
 	"github.com/inth3shadows/runecho/internal/guard"
+	"github.com/inth3shadows/runecho/internal/indexbuild"
 	"github.com/inth3shadows/runecho/internal/ir"
 	"github.com/inth3shadows/runecho/internal/snapshot"
 	"github.com/inth3shadows/runecho/internal/store"
@@ -108,6 +109,7 @@ func runArgs(args []string) int {
 	hookMode := fs.Bool("hook-mode", false, "Claude Code PreToolUse hook mode — reads JSON from stdin, writes JSON to stdout")
 	outcomeMode := fs.Bool("outcome-mode", false, "Claude Code PostToolUse outcome recorder — reads JSON from stdin, logs approved if a recent ask exists for the edited file")
 	protocolMode := fs.Bool("protocol", false, "verification protocol mode (#394) — reads an edit as JSON on stdin, writes a versioned verdict document on stdout")
+	buildRoot := fs.String(buildIndexFlag, "", "internal: build the index of this worktree in the background; started by --outcome-mode, takes the enrolled repo's name as its argument")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -136,6 +138,10 @@ func runArgs(args []string) int {
 	if os.Getenv("RUNECHO_GUARD_SKIP") == "1" {
 		// hookDefer is a no-op, so there is nothing to write here either way.
 		return 0
+	}
+
+	if *buildRoot != "" {
+		return runBuildIndex(*buildRoot, fs.Arg(0))
 	}
 
 	if *outcomeMode {
@@ -632,7 +638,8 @@ func runOutcomeMode(in io.Reader) int {
 // took; the deferred e6debug appends it to decisions.jsonl under RUNECHO_DEBUG=1.
 // Behavior is unchanged — every path is still a silent no-op for the hook — the
 // trace is opt-in observability only. Tokens are stable for grepping a dogfood
-// log: refreshed / bootstrapped / unchanged / no-repo / <something>-fail.
+// log: refreshed / bootstrapped / unchanged / no-repo / <something>-fail, and
+// build-<decision> when a background build is due (see buildindex.go).
 func refreshIRForFile(filePath string) (outcome string) {
 	defer func() { e6debug(filePath, outcome) }()
 	step := func(name string) { setRefreshStep(filePath, name) }
@@ -684,6 +691,8 @@ func refreshIRForFile(filePath string) (outcome string) {
 		}
 	}
 	irPath := filepath.Join(srcRoot, ".ai", "ir.json")
+	// An error means "unknown", which never starts a build by itself.
+	head, _ := gitutil.Head(srcRoot)
 
 	gen := ir.NewGenerator(ir.GeneratorConfig{})
 	// Serialize the whole load→update→save (and the store roll that mirrors it)
@@ -694,8 +703,14 @@ func refreshIRForFile(filePath string) (outcome string) {
 	// store dir (keyed by repo ID), NOT beside ir.json — an in-worktree lock
 	// file would litter git status on every hook fire, including the
 	// unchanged/fail outcomes where nothing is ever saved. Holding the lock
-	// across a bootstrap Generate is deliberate: a waiter then takes the cheap
-	// UpdateFile path against the fresh IR instead of repeating the full walk.
+	// across an inline bootstrap Generate is deliberate: a waiter then takes the
+	// cheap UpdateFile path against the fresh IR instead of repeating the walk.
+	//
+	// A worktree with no usable index is built in the background instead (#580):
+	// a full walk of a large repo never fits the hook's 4s. The lock also orders
+	// this edit against that build: either its locked pass comes later and reads
+	// this file, or it has saved and the normal update below applies.
+	var noIndex, updateOK bool
 	step("lock-wait")
 	store.WithFileLock(store.RefreshLockPath(storeDir, repo.ID), func() {
 		step("load")
@@ -718,6 +733,10 @@ func refreshIRForFile(filePath string) (outcome string) {
 		parseErrors, supportedSeen := repo.ParseErrors, repo.SupportedSeen
 		step("parse")
 		if loadErr != nil || existing == nil || existing.Version != ir.IRVersion {
+			if backgroundBuilds(repo) {
+				noIndex = true
+				return
+			}
 			// No usable IR file yet — bootstrap with a full generate (one-time cost).
 			full, stats, genErr := gen.Generate(srcRoot)
 			if genErr != nil {
@@ -731,6 +750,7 @@ func refreshIRForFile(filePath string) (outcome string) {
 			return
 		}
 		if !changed {
+			updateOK = true
 			outcome = "unchanged" // nothing structural changed; leave the store and ir.json alone
 			return
 		}
@@ -755,8 +775,29 @@ func refreshIRForFile(filePath string) (outcome string) {
 			outcome = "bootstrapped"
 			return
 		}
+		updateOK = true
 		outcome = "refreshed"
 	})
+	if !noIndex && !updateOK {
+		return outcome
+	}
+
+	step("build")
+	decision := indexbuild.Check(storeDir, srcRoot, version.Version, head, updateOK)
+	if decision == indexbuild.Start {
+		if updateOK && !backgroundBuilds(repo) {
+			return outcome
+		}
+		if err := startBuild(srcRoot, repo.Name); err != nil {
+			decision = "start-fail"
+		}
+	}
+	if noIndex {
+		return "build-" + string(decision)
+	}
+	if decision != indexbuild.Current {
+		e6debug(filePath, "build-"+string(decision))
+	}
 	return outcome
 }
 

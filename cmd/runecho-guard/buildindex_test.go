@@ -1,0 +1,224 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/inth3shadows/runecho/internal/indexbuild"
+	"github.com/inth3shadows/runecho/internal/ir"
+	"github.com/inth3shadows/runecho/internal/store"
+	"github.com/inth3shadows/runecho/internal/version"
+)
+
+func hasIndex(root string) bool {
+	_, err := os.Stat(filepath.Join(root, ".ai", "ir.json"))
+	return err == nil
+}
+
+// replaceStartBuild records build requests instead of building.
+func replaceStartBuild(t *testing.T) *[]string {
+	t.Helper()
+	var calls []string
+	old := startBuild
+	startBuild = func(root, repo string) error { calls = append(calls, repo+" "+root); return nil }
+	t.Cleanup(func() { startBuild = old })
+	return &calls
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	args = append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid"}, args...)
+	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+// TestHookNeverBuildsInline: a full build inside the hook is cut off at 4s on a
+// large repo, saves nothing, and starts again at the next edit (#580).
+func TestHookNeverBuildsInline(t *testing.T) {
+	_, wt2 := twoWorktrees(t)
+	calls := replaceStartBuild(t)
+	file := filepath.Join(wt2, "a.go")
+	if got := refreshIRForFile(file); got != "build-start" {
+		t.Errorf("outcome = %q, want build-start", got)
+	}
+	if hasIndex(wt2) {
+		t.Error("the hook built the index itself")
+	}
+	if len(*calls) != 1 || (*calls)[0] != "r "+wt2 {
+		t.Errorf("build requests = %q, want one for wt2", *calls)
+	}
+}
+
+func TestVerdictOwnNameAfterBuild(t *testing.T) {
+	_, wt2 := twoWorktrees(t)
+	b := filepath.Join(wt2, "b.go")
+	e6Write(t, b, "package x\n\nfunc OnlyHere() {}\n")
+	if !asksAbout(t, wt2, "OnlyHere") {
+		t.Fatal("precondition: OnlyHere should be unknown before the build")
+	}
+	refreshIRForFile(b)
+	if asksAbout(t, wt2, "OnlyHere") {
+		t.Error("a function this worktree defines is still unknown after its first build")
+	}
+}
+
+// TestVerdictMergedNameAfterEdit: a per-file refresh cannot see what a merge
+// brought into other files, so the edit after one also starts a build.
+func TestVerdictMergedNameAfterEdit(t *testing.T) {
+	wt1, wt2 := twoWorktrees(t)
+	a2 := filepath.Join(wt2, "a.go")
+	refreshIRForFile(a2)
+
+	e6Write(t, filepath.Join(wt1, "m.go"), "package x\n\nfunc Merged() {}\n")
+	gitRun(t, wt1, "add", "m.go")
+	gitRun(t, wt1, "commit", "-qm", "m")
+	head, err := exec.Command("git", "-C", wt1, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, wt2, "merge", "-q", "--ff-only", strings.TrimSpace(string(head)))
+	if !asksAbout(t, wt2, "Merged") {
+		t.Fatal("precondition: Merged should be unknown right after the merge")
+	}
+	if got := refreshIRForFile(filepath.Join(wt2, "README.md")); got != "unchanged" {
+		t.Errorf("outcome = %q, want unchanged", got)
+	}
+	if asksAbout(t, wt2, "Merged") {
+		t.Error("a function a merge brought in is still unknown after the next edit")
+	}
+
+	calls := replaceStartBuild(t)
+	refreshIRForFile(a2)
+	if len(*calls) != 0 {
+		t.Errorf("an edit with no new commit asked for a build: %q", *calls)
+	}
+}
+
+// TestHookEnrolledSubfolderUnchanged: the hook's root is the whole repository, so
+// a subfolder's enrollment must not get a build that is allowed to finish.
+func TestHookEnrolledSubfolderUnchanged(t *testing.T) {
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, repo)
+	sub := filepath.Join(repo, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(sub, "a.go")
+	e6Write(t, file, "package x\n\nfunc A() {}\n")
+	home := t.TempDir()
+	t.Setenv("RUNECHO_HOME", home)
+	enrollForRefresh(t, home, sub)
+	calls := replaceStartBuild(t)
+	for _, want := range []string{"bootstrapped", "unchanged"} {
+		if got := refreshIRForFile(file); got != want {
+			t.Errorf("outcome = %q, want %q", got, want)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("a subfolder enrollment asked for a background build: %q", *calls)
+	}
+}
+
+// TestBuildInterleavings: wherever an edit lands relative to a build, its name
+// must be in ir.json and in the store once both are done.
+func TestBuildInterleavings(t *testing.T) {
+	for _, tc := range []struct {
+		point  string // the build is stopped here while the edit is made
+		hook   bool   // false: the hook for this edit was cut off
+		waits  bool   // the hook has to wait for the build's lock
+		result string
+	}{
+		{"first-pass", true, false, "build-running"},
+		{"first-pass", false, false, ""},
+		{"locked", true, true, "unchanged"},
+		{"locked", false, false, ""},
+		{"hashed", true, true, "refreshed"},
+		{"saved", true, true, "refreshed"},
+		{"stored", true, true, "refreshed"},
+	} {
+		t.Run(fmt.Sprintf("%s hook=%v", tc.point, tc.hook), func(t *testing.T) {
+			_, wt2 := twoWorktrees(t)
+			b := filepath.Join(wt2, "b.go")
+			outcome := make(chan string, 1)
+			waiting := make(chan struct{}, 8)
+			refreshStepHook = func(step string) {
+				if step == "lock-wait" {
+					waiting <- struct{}{}
+				}
+			}
+			indexbuild.OnPoint = func(point string) {
+				if point != tc.point {
+					return
+				}
+				e6Write(t, b, "package x\n\nfunc Late() {}\n")
+				switch {
+				case tc.waits:
+					go func() { outcome <- refreshIRForFile(b) }()
+					<-waiting
+				case tc.hook:
+					outcome <- refreshIRForFile(b)
+				}
+			}
+			t.Cleanup(func() { indexbuild.OnPoint, refreshStepHook = nil, nil })
+
+			runBuildIndex(wt2, "r")
+			if tc.hook {
+				if got := <-outcome; got != tc.result {
+					t.Errorf("hook outcome = %q, want %q", got, tc.result)
+				}
+			}
+			x, err := ir.Load(filepath.Join(wt2, ".ai", "ir.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := x.Files["b.go"]; !ok {
+				t.Error("the edit is missing from ir.json")
+			}
+			if asksAbout(t, wt2, "Late") {
+				t.Error("the edit is missing from the store")
+			}
+		})
+	}
+}
+
+// TestDetachedBuildOutlivesHook runs the hook as a real process: it must return
+// cleanly and the build it started must finish on its own.
+func TestDetachedBuildOutlivesHook(t *testing.T) {
+	if !store.CanLock {
+		t.Skip("no background builds on this platform")
+	}
+	_, wt2 := twoWorktrees(t)
+	home := os.Getenv("RUNECHO_HOME")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "--outcome-mode")
+	cmd.Env = append(os.Environ(), asGuardEnv+"=1")
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(
+		`{"session_id":"s","tool_name":"Write","tool_input":{"file_path":%q,"content":"x"}}`, filepath.Join(wt2, "a.go")))
+	// A pipe, not a file: a build that inherited it would hold up Run.
+	cmd.Stdout = struct{ io.Writer }{io.Discard}
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("hook: %v", err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		// Current: finished, recorded, and the build lock is free again.
+		if hasIndex(wt2) && indexbuild.Check(home, wt2, version.Version, "", true) == indexbuild.Current {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the background build never finished")
+		}
+	}
+}

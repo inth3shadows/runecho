@@ -41,8 +41,9 @@ Key design decisions:
   `snapshot`/`diff`/`verify`/`truth-trail` build a *fresh* IR on every call.
   `.ai/ir.json` is only an incremental working artifact. It is written by the
   bare `runecho-ir [root-path]` invocation, by `repo add` and `repo reindex`
-  (and so by the post-commit, post-merge and post-checkout hooks), and by the
-  guard's PostToolUse refresh when an edit changes the IR.
+  (and so by the post-commit, post-merge and post-checkout hooks), by the
+  guard's PostToolUse refresh when an edit changes the IR, and by the background
+  build that refresh starts (see [Background index builds](#background-index-builds)).
 - **`.ai/` hides its own files from git (#550).** Every `IR.Save` into a
   directory named `.ai` that has no `.ai/.gitignore` adds one. That includes
   checkouts whose `.ai/` predates the change; the next save adds the file. It
@@ -156,8 +157,37 @@ is fully finished.
 | `cmd/runecho-guard/main.go` | Guard entrypoint: pre-commit mode + `--hook-mode`, 3-tier repo resolution | `guard`, `snapshot`, `gitutil` |
 | `cmd/runecho-guard/{dangling,filescope,qualified,depqualified,contract}.go` | The opt-in extra checks (default OFF except `qualified`, default ON since #314 — see Configuration) | `guard` |
 | `cmd/runecho-guard/declog.go` | Appends `decisions.jsonl`; records the guard binary version (`gv`) and the model that issued the edit (`model`, via `transcriptmodel.go`) | — |
+| `cmd/runecho-guard/buildindex.go`, `detach_*.go` | Starts and runs the background index build (`--build-index`, internal) | `indexbuild` |
+| `internal/indexbuild/` | Decides when a worktree needs a build, and builds it outside the edit hook (#580) | `ir`, `snapshot`, `store`, `gitutil` |
 | `cmd/runecho-guard/learnedallow.go` | C3 learned-allow store with count threshold + TTL decay | `store` |
 | `cmd/runecho-guard/contractonce.go` | Once-per-binding memo for repeat contract asks (#209): written from an approved outcome, read on the would-ask path | `store` |
+
+## Background index builds
+
+A full index of a large repo takes minutes and the edit hook has 4 seconds, so
+since #580 the hook never does one on Unix. When a worktree has no usable
+`ir.json`, or its `HEAD` is not the one it was last built at, the PostToolUse hook
+starts `runecho-guard --build-index` in its own session and returns.
+
+- **Two passes.** The first reads the tree without holding any lock an edit waits
+  for (5 minutes). The second holds the refresh lock, re-hashes every file and
+  re-reads what changed (30 seconds), then saves `ir.json` and the `auto`
+  snapshot. An edit made during the first pass is therefore included.
+- **State.** `$RUNECHO_HOME/index-builds/` holds one `.json` and one `.lock` per
+  worktree path: the last built `HEAD`, the release, the result and, after a
+  failure, why. Both can be deleted at any time.
+- **After a failure** (time limit, crash, files that keep disappearing), no new
+  build starts for 10 minutes, or an hour from the second in a row. An index over
+  the 100 MiB that can be read back is not retried until the next release.
+- **A removed worktree stays removed.** The build checks that its directory is
+  still the one it started in, and never re-creates it.
+- **Not used** for an enrolled subfolder, whose build would index the whole
+  repository, or on Windows, which has no file lock here. Both build in the hook.
+
+With `RUNECHO_DEBUG=1`, `e6` records in `decisions.jsonl` show `build-start`,
+`build-running`, `build-cooldown` and `build-start-fail` from the hook, and
+`build-built`, `build-not-due`, `build-failed`, `build-too-big` and
+`build-root-gone` from the build itself.
 
 ## The MCP Oracle Tools
 
@@ -854,7 +884,7 @@ Corruption also surfaces in the `Health` check that `doctor` and the MCP
 | `RUNECHO_GUARD_STRICT` | — | Set to `1` for fail-closed behaviour: pre-commit exits 1 on degraded states (store unreachable, no snapshot, schema mismatch, oversized diff); hook mode emits an advisory instead of silently deferring. Unenrolled repos are skipped regardless of this flag — their one notice is governed by `RUNECHO_GUARD_ENROLL_NOTICE`, not by strict. |
 | `RUNECHO_GUARD_POSTURE` | `ask` | Set to `deny` (case-insensitive) and every hook-mode finding blocks the tool call instead of asking. The reason goes to the model with an actionable hint replacing the "Approve if…" trailer, and the record is `decision:"deny"`. A deny is never joined to an outcome. fpaudit, guard-stats and doctor count it as an ask event, and fpreport keeps it out of the approval rate as `denied`. Pre-commit is unaffected. Built for the #528 experiment. **Under Cursor the default is `deny`** (#543): Cursor runs the hook through its Claude Code import but does not enforce `ask` for `preToolUse`, so an ask there lets the edit through. The guard detects Cursor by the payload's `cursor_version` field. The deny remedy (after the findings) reads "Blocked (Cursor does not enforce ask, so the guard denies)", tells the model not to rewrite working code to pass a false positive, and names the user's way out. Such records carry `host:"cursor"`. An explicit `ask` or `deny` still wins; an invalid value falls back to the Cursor default and is named in the reason. Cursor sends every agent edit as a whole-file `Write`. The whole file is still scanned (string state, lint and the edit fingerprint are the Write's), but for a Cursor `Write` over an existing file, findings on lines in the unchanged prefix and suffix are dropped, so a name already in the file never blocks a later edit. Dropped-import and dangling-reference findings, which concern unchanged lines by design, are kept. |
 | `RUNECHO_GUARD_ENROLL_NOTICE` | on | Set to `0` to suppress the one-time notice attached to the first edit in an unenrolled git repo (#392). Keyed on the git common-dir in `$RUNECHO_HOME/enroll-notices.json`, capped at 256 repos (oldest `first_seen` evicted); a repo is named once and then never again. Silent when `$RUNECHO_HOME` cannot be created or written — an unrecordable notice would otherwise fire on every edit. Fires on a machine with no store at all, where the guard creates that directory (`0700`) but never a `history.db` (#402) |
-| `RUNECHO_GENERATE_TIMEOUT` | `30s` | CLI-only override of the IR-generation wall-clock bound. A Go duration (`5m`), or `off`/`none`/`0` to disable. The MCP server keeps the fixed 30s budget |
+| `RUNECHO_GENERATE_TIMEOUT` | `30s` | Overrides the IR-generation wall-clock bound of the CLI, and both limits of the guard's background build (5m, and 30s while edits wait). A Go duration (`5m`), or `off`/`none`/`0` to disable. The MCP server keeps the fixed 30s budget |
 | `RUNECHO_DEBUG` | — | Set to `1` to trace the E6 auto-refresh branch into `decisions.jsonl` (`mode:"e6"`). Off by default so the hot path writes nothing extra |
 
 Opt-in guard checks — each a dogfood gate, one (`RUNECHO_GUARD_QUALIFIED`)
@@ -1022,7 +1052,8 @@ since the log needs the same directory), `store-degraded`, `check-degraded`,
 ran out of time after an edit. Since #580 it carries `file` and `step`, the part
 it was in: `resolve` (open `history.db` and find the repo), `lock-wait`, `load`
 (read `ir.json`), `parse` (one file, or the whole tree when there is no usable
-`ir.json`), `save`, `roll` (write the snapshot to `history.db`), or `close`
+`ir.json` and no background build is possible), `save`, `roll` (write the
+snapshot to `history.db`), `build` (start a background build if one is due), or `close`
 (close `history.db`, which can copy its whole write-ahead log back). Neither is
 present if it stalled before the refresh began. Ask
 reasons name the checks that fired, joined with `+` when several do:

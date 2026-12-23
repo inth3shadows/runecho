@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/inth3shadows/runecho/internal/gitutil"
+	"github.com/inth3shadows/runecho/internal/store"
 	"github.com/inth3shadows/runecho/internal/version"
 )
 
@@ -167,7 +168,7 @@ func freshen(gitDir string, w io.Writer) int {
 		freshenLine(w, "%s exists — skipped (remove it to resume automatic updates)", filepath.Join(dir, noAutoInstallFile))
 		return ExitOK
 	}
-	release, ok := tryFreshenLock(dir)
+	release, ok := store.TryFileLock(filepath.Join(dir, freshenLockFile))
 	if !ok {
 		freshenLine(w, "another freshen is still running (%s held) — skipped", filepath.Join(dir, freshenLockFile))
 		return ExitOK

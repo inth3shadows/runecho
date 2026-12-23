@@ -28,7 +28,7 @@ func TestCLIGenerateTimeout(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv(generateTimeoutEnv, c.val)
+			t.Setenv(ir.TimeoutEnv, c.val)
 			if got := cliGenerateTimeout(); got != c.want {
 				t.Errorf("cliGenerateTimeout() = %v, want %v", got, c.want)
 			}

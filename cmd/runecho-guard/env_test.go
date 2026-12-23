@@ -11,6 +11,10 @@ import (
 // hook records.
 const guardEnvPrefix = "RUNECHO_GUARD_"
 
+// asGuardEnv makes the test binary behave as runecho-guard, for tests that need
+// a real process.
+const asGuardEnv = "RUNECHO_TEST_AS_GUARD"
+
 // TestMain strips every RUNECHO_GUARD_* variable from the process environment
 // before any test in this package runs, so which CHECKS a test exercises depends
 // only on what it sets with t.Setenv. It deliberately covers the feature-gate
@@ -31,6 +35,12 @@ const guardEnvPrefix = "RUNECHO_GUARD_"
 //
 // os.Environ returns a copy, so unsetting while ranging over it is safe.
 func TestMain(m *testing.M) {
+	if os.Getenv(asGuardEnv) == "1" {
+		os.Exit(run())
+	}
+	// In-process and before the refresh returns, so tests see a finished build.
+	// TestDetachedBuildOutlivesHook covers the real one.
+	startBuild = func(root, repo string) error { runBuildIndex(root, repo); return nil }
 	for _, kv := range os.Environ() {
 		if k, _, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, guardEnvPrefix) {
 			os.Unsetenv(k)

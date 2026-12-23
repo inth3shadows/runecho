@@ -11,29 +11,15 @@ import (
 	"github.com/inth3shadows/runecho/internal/snapshot"
 )
 
-// generateTimeoutEnv is the env var that overrides the IR-generation wall-clock
-// deadline for the CLI. A Go duration ("5m", "90s") raises or lowers the ceiling;
-// "0", "off", or "none" disables it for a one-shot index of a huge/slow-FS repo.
-const generateTimeoutEnv = "RUNECHO_GENERATE_TIMEOUT"
-
-// cliGenerateTimeout reads generateTimeoutEnv into an ir.GeneratorConfig value:
-// unset → 0 (the package default applies); "0"/"off"/"none" → ir.Unbounded; a
-// valid Go duration → that value. An unparseable value warns and falls through
-// to the default rather than failing the command. Env parsing lives at the CLI
-// boundary so the ir package stays free of process-environment coupling.
+// cliGenerateTimeout reads ir.TimeoutEnv into an ir.GeneratorConfig value. An
+// unusable value warns and falls through to the default rather than failing the
+// command. The environment is read here so the ir package stays free of
+// process-environment coupling.
 func cliGenerateTimeout() time.Duration {
-	raw := strings.TrimSpace(os.Getenv(generateTimeoutEnv))
-	if raw == "" {
-		return 0
-	}
-	switch strings.ToLower(raw) {
-	case "0", "off", "none":
-		return ir.Unbounded
-	}
-	d, err := time.ParseDuration(raw)
-	if err != nil || d <= 0 {
-		fmt.Fprintf(os.Stderr, "Warning: ignoring invalid %s=%q (want a Go duration like 5m, or off): %v\n", generateTimeoutEnv, raw, err)
-		return 0
+	raw := os.Getenv(ir.TimeoutEnv)
+	d, err := ir.ParseTimeout(raw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: ignoring invalid %s=%q (want a Go duration like 5m, or off): %v\n", ir.TimeoutEnv, raw, err)
 	}
 	return d
 }

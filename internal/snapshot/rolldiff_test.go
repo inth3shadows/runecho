@@ -172,7 +172,7 @@ func TestRollAutoSnapshot_EqualsFullWrite(t *testing.T) {
 		for n := 1 + r.Intn(3); n > 0; n-- {
 			p := fmt.Sprintf("f%d.go", r.Intn(12))
 			f := files[p]
-			switch r.Intn(6) {
+			switch r.Intn(7) {
 			case 0:
 				delete(files, p)
 				continue
@@ -182,6 +182,11 @@ func TestRollAutoSnapshot_EqualsFullWrite(t *testing.T) {
 				f.Refs = refs() // same content hash
 			case 3:
 				f.Hash = fmt.Sprint(r.Int()) // same symbols and refs: a comment edit
+			case 4: // only a symbol's own hash: two releases hashing bodies differently
+				f.Symbols = append([]ir.Symbol(nil), f.Symbols...)
+				if len(f.Symbols) > 0 {
+					f.Symbols[r.Intn(len(f.Symbols))].Hash = fmt.Sprint(r.Int())
+				}
 			default:
 				f = ir.FileIR{Hash: fmt.Sprint(r.Int()), Symbols: symbols(), Refs: refs()}
 			}

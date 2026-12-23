@@ -220,9 +220,9 @@ func TestRefreshIRForFile_BootstrapRefreshesCoverage(t *testing.T) {
 	}
 	db.Close()
 
-	// No .ai/ir.json exists → refreshIRForFile takes the bootstrap (full-walk) branch.
-	if got := refreshIRForFile(filepath.Join(repo, "a.go")); got != "bootstrapped" {
-		t.Fatalf("outcome = %q, want bootstrapped", got)
+	// No .ai/ir.json exists → the background build walks the whole tree.
+	if got := refreshIRForFile(filepath.Join(repo, "a.go")); got != "build-start" {
+		t.Fatalf("outcome = %q, want build-start", got)
 	}
 
 	db2, err := snapshot.Open(filepath.Join(home, "history.db"))
@@ -321,9 +321,9 @@ func TestRefreshIRForFile_CrossWorktree(t *testing.T) {
 	// Add a new symbol in wt2 — the non-enrolled linked worktree.
 	e6Write(t, filepath.Join(wt2, "b.go"), "package x\n\nfunc BrandNew() {}\n")
 
-	// Cross-worktree refresh: must return "refreshed" not "unchanged".
-	if got := refreshIRForFile(filepath.Join(wt2, "b.go")); got != "refreshed" && got != "bootstrapped" {
-		t.Errorf("cross-worktree refresh outcome = %q, want refreshed or bootstrapped", got)
+	// wt2 has no index of its own, so its first refresh is a build of wt2.
+	if got := refreshIRForFile(filepath.Join(wt2, "b.go")); got != "build-start" {
+		t.Errorf("cross-worktree refresh outcome = %q, want build-start", got)
 	}
 
 	db2, err := snapshot.Open(filepath.Join(home, "history.db"))

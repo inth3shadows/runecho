@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/inth3shadows/runecho/internal/store"
 )
 
 // These tests drive freshen against REAL git repos with local-path remotes, so
@@ -457,7 +459,7 @@ func TestFreshen_OptOutFile(t *testing.T) {
 func TestFreshen_BusyLockSkips(t *testing.T) {
 	clone := clonedRunechoRepo(t, "v0.17.0")
 	withSeams(t, "v0.16.1") // any rebuild fails the test
-	release, ok := tryFreshenLock(os.Getenv("RUNECHO_HOME"))
+	release, ok := store.TryFileLock(filepath.Join(os.Getenv("RUNECHO_HOME"), freshenLockFile))
 	if !ok {
 		t.Fatal("could not take the lock in a fresh RUNECHO_HOME")
 	}

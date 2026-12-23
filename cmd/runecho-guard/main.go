@@ -635,7 +635,7 @@ func runOutcomeMode(in io.Reader) int {
 // log: refreshed / bootstrapped / unchanged / no-repo / <something>-fail.
 func refreshIRForFile(filePath string) (outcome string) {
 	defer func() { e6debug(filePath, outcome) }()
-	step := func(name string) { refreshAt.Store(&refreshPoint{file: filePath, step: name}) }
+	step := func(name string) { setRefreshStep(filePath, name) }
 
 	step("resolve")
 	storeDir, err := runechoDir()
@@ -655,7 +655,10 @@ func refreshIRForFile(filePath string) (outcome string) {
 	if err != nil {
 		return "open-fail"
 	}
-	defer db.Close()
+	defer func() {
+		step("close") // the last connection to close copies the whole WAL back
+		db.Close()
+	}()
 
 	repo, _, ok := db.ResolveRepo(filepath.Dir(filePath))
 	if !ok {

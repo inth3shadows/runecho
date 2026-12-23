@@ -155,6 +155,40 @@ func TestOutcomeTimeoutNamesStepAndFile(t *testing.T) {
 	})
 }
 
+// TestRefreshSteps_InOrder pins every step on each path through the refresh,
+// and whether ir.json was on disk when it began, which places the save.
+func TestRefreshSteps_InOrder(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	gitInit(t, repo)
+	t.Setenv("RUNECHO_HOME", home)
+	file := filepath.Join(repo, "a.go")
+	e6Write(t, file, "package x\n\nfunc A() {}\n")
+	enrollForRefresh(t, home, repo)
+
+	var got []string
+	refreshStepHook = func(step string) {
+		if _, err := os.Stat(filepath.Join(repo, ".ai", "ir.json")); err == nil {
+			step += "+ir"
+		}
+		got = append(got, step)
+	}
+	t.Cleanup(func() { refreshStepHook = nil })
+
+	for _, tc := range []struct{ file, outcome, steps string }{
+		{file, "bootstrapped", "resolve lock-wait load parse save roll+ir close+ir"},
+		{file, "unchanged", "resolve+ir lock-wait+ir load+ir parse+ir close+ir"},
+		{filepath.Join(t.TempDir(), "b.go"), "no-repo", "resolve+ir close+ir"},
+	} {
+		got = nil
+		if outcome := refreshIRForFile(tc.file); outcome != tc.outcome {
+			t.Fatalf("outcome = %q, want %q", outcome, tc.outcome)
+		}
+		if steps := strings.Join(got, " "); steps != tc.steps {
+			t.Errorf("%s: steps = %q, want %q", tc.outcome, steps, tc.steps)
+		}
+	}
+}
+
 func enrollForRefresh(t *testing.T, home, repo string) {
 	t.Helper()
 	db, err := snapshot.Open(filepath.Join(home, "history.db"))

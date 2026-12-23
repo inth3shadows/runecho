@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.8] — 2026-12-23
+
+### Changed
+- feat(guard): build a worktree's first index outside the edit hook (#586)
+
 ## [0.91.7] — 2026-12-23
 
 ### Changed

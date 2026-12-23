@@ -632,7 +632,7 @@ func runOutcomeMode(in io.Reader) int {
 // took; the deferred e6debug appends it to decisions.jsonl under RUNECHO_DEBUG=1.
 // Behavior is unchanged — every path is still a silent no-op for the hook — the
 // trace is opt-in observability only. Tokens are stable for grepping a dogfood
-// log: refreshed / bootstrapped / unchanged / no-repo / <something>-fail.
+// log: refreshed / bootstrapped / repaired / unchanged / no-repo / <something>-fail.
 func refreshIRForFile(filePath string) (outcome string) {
 	defer func() { e6debug(filePath, outcome) }()
 	step := func(name string) { setRefreshStep(filePath, name) }
@@ -730,17 +730,31 @@ func refreshIRForFile(filePath string) (outcome string) {
 			outcome = "update-fail"
 			return
 		}
+		repairing := false
 		if !changed {
-			outcome = "unchanged" // nothing structural changed; leave the store and ir.json alone
-			return
+			// ir.json is already up to date. The store may not be: a refresh cut off
+			// after the save leaves it behind (#580), so check it against ir.json.
+			// Only for an indexed file: every worktree shares the auto snapshot, and
+			// a docs edit must not make this one's the newest.
+			outcome = "unchanged"
+			if !existing.HasFile(srcRoot, filePath) {
+				return
+			}
+			step("roll")
+			newest, listErr := db.List(repo.ID, 1)
+			if listErr != nil || len(newest) == 0 || (newest[0].Root == srcRoot && newest[0].RootHash == existing.RootHash) {
+				return
+			}
+			// existing, not updated: the store mirrors what ir.json holds.
+			updated, repairing = existing, true
+		} else {
+			step("save")
+			if err := updated.Save(irPath); err != nil {
+				outcome = "save-fail"
+				return
+			}
+			step("roll")
 		}
-
-		step("save")
-		if err := updated.Save(irPath); err != nil {
-			outcome = "save-fail"
-			return
-		}
-		step("roll")
 		// Roll the single "auto" snapshot: delete the prior one and write the fresh
 		// one in ONE transaction, so concurrent PostToolUse hooks can't leave two.
 		if _, err := db.RollAutoSnapshot(repo.ID, "", srcRoot, updated); err != nil {
@@ -753,6 +767,10 @@ func refreshIRForFile(filePath string) (outcome string) {
 		_ = db.TouchRepo(repo.ID, time.Now(), parseErrors, supportedSeen)
 		if bootstrapped {
 			outcome = "bootstrapped"
+			return
+		}
+		if repairing {
+			outcome = "repaired"
 			return
 		}
 		outcome = "refreshed"

@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/inth3shadows/runecho/internal/snapshot"
 	"github.com/inth3shadows/runecho/internal/store"
 )
 
@@ -165,38 +164,34 @@ func TestRefreshSteps_InOrder(t *testing.T) {
 	e6Write(t, file, "package x\n\nfunc A() {}\n")
 	enrollForRefresh(t, home, repo)
 
+	wal := filepath.Join(home, "history.db-wal")
 	var got []string
 	refreshStepHook = func(step string) {
 		if _, err := os.Stat(filepath.Join(repo, ".ai", "ir.json")); err == nil {
 			step += "+ir"
 		}
 		got = append(got, step)
+		// "close" must be announced while the store is still open.
+		if _, err := os.Stat(wal); strings.HasPrefix(step, "close") && err != nil {
+			t.Errorf("at %s the store is already closed: %v", step, err)
+		}
 	}
 	t.Cleanup(func() { refreshStepHook = nil })
 
 	for _, tc := range []struct{ file, outcome, steps string }{
 		{file, "bootstrapped", "resolve lock-wait load parse save roll+ir close+ir"},
-		{file, "unchanged", "resolve+ir lock-wait+ir load+ir parse+ir close+ir"},
+		{file, "unchanged", "resolve+ir lock-wait+ir load+ir parse+ir roll+ir close+ir"},
 		{filepath.Join(t.TempDir(), "b.go"), "no-repo", "resolve+ir close+ir"},
 	} {
 		got = nil
 		if outcome := refreshIRForFile(tc.file); outcome != tc.outcome {
 			t.Fatalf("outcome = %q, want %q", outcome, tc.outcome)
 		}
+		if _, err := os.Stat(wal); err == nil {
+			t.Errorf("%s: the store is still open after the refresh", tc.outcome)
+		}
 		if steps := strings.Join(got, " "); steps != tc.steps {
 			t.Errorf("%s: steps = %q, want %q", tc.outcome, steps, tc.steps)
 		}
-	}
-}
-
-func enrollForRefresh(t *testing.T, home, repo string) {
-	t.Helper()
-	db, err := snapshot.Open(filepath.Join(home, "history.db"))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	defer db.Close()
-	if _, err := db.EnrollRepo("r", repo, repo, 0); err != nil {
-		t.Fatalf("enroll: %v", err)
 	}
 }

@@ -173,8 +173,7 @@ starts `runecho-guard --build-index` in its own session and returns.
   for (5 minutes). The second holds the refresh lock, re-hashes every file and
   re-reads what changed (30 seconds), then saves `ir.json` and the `auto`
   snapshot. An edit made during the first pass is therefore included. If files
-  appeared or disappeared in between, it starts over, up to three times. A build
-  that finds nothing new writes neither. The enrollment's file cap applies.
+  disappeared in between, it starts over, up to three times.
 - **State.** `$RUNECHO_HOME/index-builds/` holds one `.json` and one `.lock` per
   worktree path: the last built `HEAD`, the release, the result and, after a
   failure, why. Both can be deleted when no build is running.
@@ -184,7 +183,8 @@ starts `runecho-guard --build-index` in its own session and returns.
 - **A removed worktree stays removed.** The build checks that its directory is
   still the one it started in, and never re-creates it.
 - **Not used** for an enrolled subfolder, whose build would index the whole
-  repository, or on Windows, which has no file lock here. Both build in the hook.
+  repository, for a repo enrolled with `--cap`, or on Windows, which has no file
+  lock here. Those still build in the hook.
 
 With `RUNECHO_DEBUG=1`, `e6` records in `decisions.jsonl` show `build-start`,
 `build-running`, `build-cooldown` and `build-start-fail` from the hook, and

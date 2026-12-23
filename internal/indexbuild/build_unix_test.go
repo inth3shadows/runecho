@@ -62,16 +62,14 @@ func (f *fixture) removeWorktree() {
 	f.git(f.main, "worktree", "remove", "--force", f.root)
 }
 
-func (f *fixture) enroll(name, root string) { f.enrollCapped(name, root, 0) }
-
-func (f *fixture) enrollCapped(name, root string, fileCap int) {
+func (f *fixture) enroll(name, root string) {
 	f.t.Helper()
 	db, err := snapshot.Open(filepath.Join(f.home, "history.db"))
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.EnrollRepo(name, root, root, fileCap); err != nil {
+	if _, err := db.EnrollRepo(name, root, root, 0); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -341,125 +339,6 @@ func (f *fixture) stored(name string) bool {
 	}
 	_, ok := syms[name]
 	return ok
-}
-
-func TestBuildKeepsFileCap(t *testing.T) {
-	f := newFixture(t)
-	other := filepath.Join(filepath.Dir(f.root), "capped")
-	f.git(f.main, "worktree", "add", "-q", "--detach", other)
-	f.enrollCapped("capped", other, 1)
-	if got := Run(Options{StoreDir: f.home, Repo: "capped", Root: other, Release: "v1"}); got != Built {
-		t.Fatalf("result = %q, want built", got)
-	}
-	x, err := ir.Load(irPath(other))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(x.Files) != 1 {
-		t.Errorf("indexed %d files under a cap of 1", len(x.Files))
-	}
-}
-
-// TestBuildFilesStillAppearing: `git worktree add` sets HEAD before it writes the
-// files, so a build that starts during it must not be the last word.
-func TestBuildFilesStillAppearing(t *testing.T) {
-	f := newFixture(t)
-	c := filepath.Join(f.root, "c.go")
-	onPoint("first-pass", 1, func() { f.write(c, "package x\n") })
-	rounds := 0
-	inner := OnPoint
-	OnPoint = func(p string) {
-		if p == "round" {
-			rounds++
-		}
-		inner(p)
-	}
-	f.want(f.run(), Built)
-	if rounds != 2 || !f.indexed("c.go") {
-		t.Errorf("rounds = %d, c.go indexed = %v; want 2, true", rounds, f.indexed("c.go"))
-	}
-	if got := f.check(true); got != Current {
-		t.Errorf("after settling: %q, want current", got)
-	}
-
-	f = newFixture(t)
-	n := 0
-	OnPoint = func(p string) {
-		if p == "first-pass" {
-			n++
-			f.write(filepath.Join(f.root, fmt.Sprintf("new%d.go", n)), "package x\n")
-		}
-	}
-	f.want(f.run(), Built)
-	OnPoint = nil
-	if !f.indexed("new3.go") {
-		t.Error("the last round's files were not saved")
-	}
-	if got := f.check(true); got != Start {
-		t.Errorf("files were still arriving: %q, want start", got)
-	}
-	f.want(f.run(), Built)
-	if got := f.check(true); got != Current {
-		t.Errorf("after settling: %q, want current", got)
-	}
-}
-
-// TestBuildSlowLockedPart: an edit made after its file was hashed waits for the
-// lock. If that takes too long its hook is cut off, and only another build can
-// pick the edit up.
-func TestBuildSlowLockedPart(t *testing.T) {
-	old := slowLocked
-	t.Cleanup(func() { slowLocked = old })
-	for _, tc := range []struct {
-		limit time.Duration
-		edit  bool
-		want  Decision
-	}{{0, true, Start}, {0, false, Current}, {time.Hour, true, Current}} {
-		f := newFixture(t)
-		slowLocked = tc.limit
-		if tc.edit {
-			onPoint("hashed", 1, func() {
-				f.write(filepath.Join(f.root, "a.go"), "package x\n\nfunc Late() {}\n")
-			})
-		}
-		f.want(f.run(), Built)
-		if got := f.check(true); got != tc.want {
-			t.Errorf("limit %v, edit %v: %q, want %q", tc.limit, tc.edit, got, tc.want)
-		}
-	}
-}
-
-// TestBuildUnreadableFolder: files that cannot be read just now are not gone.
-func TestBuildUnreadableFolder(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root can read everything")
-	}
-	f := newFixture(t)
-	d := filepath.Join(f.root, "d")
-	if err := os.Mkdir(d, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f.write(filepath.Join(d, "d.go"), "package d\n")
-	f.want(f.run(), Built)
-	t.Cleanup(func() { os.Chmod(d, 0o755) })
-
-	for _, point := range []string{"round", "first-pass"} {
-		if err := os.Remove(statePath(f.home, f.root)); err != nil {
-			t.Fatal(err)
-		}
-		onPoint(point, 1, func() {
-			if err := os.Chmod(d, 0); err != nil {
-				t.Error(err)
-			}
-		})
-		f.want(f.run(), Failed)
-		if !f.indexed("d/d.go") {
-			t.Errorf("%s: a folder that could not be read was dropped from the index", point)
-		}
-		if err := os.Chmod(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 func TestBuildReusedPathStartsClean(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/inth3shadows/runecho/internal/gitutil"
@@ -19,9 +18,6 @@ var (
 	firstPassLimit  = 5 * time.Minute
 	secondPassLimit = 30 * time.Second // edits wait for the lock meanwhile
 	saveIndex       = (*ir.IR).SaveReadable
-	// An edit waiting for a locked part longer than this may be cut off before it
-	// can update the index itself: its hook has 4 seconds for everything.
-	slowLocked = 2 * time.Second
 )
 
 const (
@@ -65,11 +61,6 @@ type builder struct {
 	hasGit   bool
 	repo     *snapshot.Repo
 	st       state
-
-	// base is the index already on disk, when a finished build left it; baseFile
-	// identifies the file. Used to tell that a build changed nothing.
-	base     *ir.IR
-	baseFile os.FileInfo
 }
 
 // Run builds root's index and writes it to ir.json and the store.
@@ -97,14 +88,10 @@ func Run(o Options) Result {
 	defer unlock()
 
 	head, _ := gitutil.Head(o.Root)
-	baseFile, _ := os.Stat(irPath(o.Root))
 	base, usable := load(o.Root)
 	b.st = readState(o.StoreDir, o.Root, b.identity, o.Release)
 	if b.st.decide(head, usable, time.Now()) != Start {
 		return NotDue
-	}
-	if b.st.Built && usable {
-		b.base, b.baseFile = base, baseFile
 	}
 	// Written first, so a build that is killed counts as a failure. Without it
 	// nothing would stop every edit from starting another. Not Built until this
@@ -151,13 +138,12 @@ func load(root string) (*ir.IR, bool) {
 }
 
 // update re-hashes the root and re-reads the files that differ from x, or all of
-// them when x is nil, within limit. The file cap is the enrollment's, as for
-// `repo reindex`, or the two would keep undoing each other.
+// them when x is nil, within limit.
 func (b *builder) update(x *ir.IR, limit time.Duration) (*ir.IR, ir.Stats, error) {
 	if b.Limit != 0 {
 		limit = b.Limit
 	}
-	return ir.NewGenerator(ir.GeneratorConfig{GenerateTimeout: limit, FileCap: b.repo.FileCap}).Update(x, b.Root)
+	return ir.NewGenerator(ir.GeneratorConfig{GenerateTimeout: limit}).Update(x, b.Root)
 }
 
 func (b *builder) openStore() (*snapshot.DB, error) {
@@ -193,7 +179,7 @@ func (b *builder) rootChanged() bool {
 
 func (b *builder) build(x *ir.IR) (Result, string) {
 	detail := ""
-	for round := 1; round <= maxRounds; round++ {
+	for round := 0; round < maxRounds; round++ {
 		at("round")
 		next, _, err := b.update(x, firstPassLimit)
 		if b.rootChanged() {
@@ -202,14 +188,11 @@ func (b *builder) build(x *ir.IR) (Result, string) {
 		if err != nil {
 			return Failed, "first pass: " + err.Error()
 		}
-		if _, unreadable := missing(b.Root, x, next); unreadable != "" {
-			return Failed, "cannot read " + unreadable
-		}
 		x = next
 		at("first-pass")
 
 		var result Result
-		if x, result, detail = b.finish(x, round == maxRounds); result != "" {
+		if x, result, detail = b.finish(x); result != "" {
 			return result, detail
 		}
 	}
@@ -217,8 +200,8 @@ func (b *builder) build(x *ir.IR) (Result, string) {
 }
 
 // finish is the part that holds the refresh lock. An empty Result asks for
-// another round, from the index it returns; last says there will be none.
-func (b *builder) finish(x *ir.IR, last bool) (next *ir.IR, result Result, detail string) {
+// another round, from the index it returns.
+func (b *builder) finish(x *ir.IR) (next *ir.IR, result Result, detail string) {
 	// Opened before the lock and closed after it: closing can copy the whole
 	// write-ahead log back.
 	db, err := b.openStore()
@@ -228,7 +211,6 @@ func (b *builder) finish(x *ir.IR, last bool) (next *ir.IR, result Result, detai
 	defer db.Close()
 
 	store.WithFileLock(store.RefreshLockPath(b.StoreDir, b.repo.ID), func() {
-		start := time.Now()
 		at("locked")
 		// Read before the pass: a checkout during it then looks like a new HEAD.
 		head, _ := gitutil.Head(b.Root)
@@ -242,20 +224,13 @@ func (b *builder) finish(x *ir.IR, last bool) (next *ir.IR, result Result, detai
 			return
 		}
 		next = y
-		gone, unreadable := missing(b.Root, x, y)
-		if unreadable != "" || stats.RootUnreadable {
-			result, detail = Failed, "cannot read "+filepath.Join(b.Root, unreadable)
+		if stats.RootUnreadable {
+			result, detail = Failed, "cannot read "+b.Root
 			return
 		}
-		if gone != "" {
+		if gone := vanished(b.Root, x, y); gone != "" {
 			// Perhaps `git worktree remove` at work: do not save half a tree.
 			detail = "files disappeared during the build, such as " + gone
-			return
-		}
-		// Perhaps `git worktree add` at work: look again. If files are still
-		// arriving in the last round, save them but leave the next edit to build.
-		complete := !hasNew(x, y)
-		if !complete && !last {
 			return
 		}
 		at("hashed")
@@ -263,27 +238,17 @@ func (b *builder) finish(x *ir.IR, last bool) (next *ir.IR, result Result, detai
 			return
 		}
 		at("stored")
-		if time.Since(start) > slowLocked {
-			z, _, err := b.update(y, secondPassLimit)
-			complete = complete && err == nil && z.RootHash == y.RootHash
-		}
-		b.st.Built, b.st.Head = complete, head
+		b.st.Built, b.st.Head = true, head
 		b.st.Result, b.st.Detail, b.st.Failures, b.st.At = resultOK, "", 0, time.Now()
 		_ = b.st.write(b.StoreDir)
 	})
 	return next, result, detail
 }
 
-// save writes y to ir.json and the store, or neither when it is what ir.json
-// already holds. All worktrees of a repo share one snapshot, so writing this one
-// again would drop names a sibling has added since.
+// save writes y to ir.json and the store. Always both, even when ir.json already
+// holds y: that says nothing about the store, which a hook may have been cut off
+// before writing, and which a reindex of another worktree may have replaced.
 func (b *builder) save(db *snapshot.DB, y *ir.IR, stats ir.Stats) (Result, string) {
-	if b.base != nil && b.base.RootHash == y.RootHash {
-		now, err := os.Stat(irPath(b.Root))
-		if err == nil && os.SameFile(now, b.baseFile) && now.ModTime().Equal(b.baseFile.ModTime()) {
-			return Built, ""
-		}
-	}
 	err := saveIndex(y, irPath(b.Root))
 	if err == nil {
 		at("saved")
@@ -317,34 +282,17 @@ func (b *builder) cleanUp() {
 	}
 }
 
-// missing returns a file that is in x but not in y because it no longer exists,
-// and one because it cannot be reached; "" when there is none. One that is still
-// there was dropped for another reason, such as having outgrown the size limit.
-func missing(root string, x, y *ir.IR) (gone, unreadable string) {
-	if x == nil {
-		return "", ""
-	}
+// vanished returns a file that is in x but not in y because it no longer exists,
+// or "". One that is still there was dropped for another reason, such as having
+// outgrown the size limit.
+func vanished(root string, x, y *ir.IR) string {
 	for path := range x.Files {
 		if _, ok := y.Files[path]; ok {
 			continue
 		}
-		_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path)))
-		switch {
-		case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
-			gone = path
-		case err != nil:
-			unreadable = path
+		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); errors.Is(err, os.ErrNotExist) {
+			return path
 		}
 	}
-	return gone, unreadable
-}
-
-// hasNew reports whether y holds a file that x does not.
-func hasNew(x, y *ir.IR) bool {
-	for path := range y.Files {
-		if _, ok := x.Files[path]; !ok {
-			return true
-		}
-	}
-	return false
+	return ""
 }

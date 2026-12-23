@@ -336,8 +336,8 @@ new state instead of the old one.
 > short build follows a merge, rebase, branch switch or commit, at the next edit,
 > so names it brought in are known. It stops after 5 minutes; set
 > `RUNECHO_GENERATE_TIMEOUT` to change that. After a failure it waits 10 minutes
-> before trying again, then an hour. An enrolled subfolder of a larger repo, and
-> Windows, still build inside the hook.
+> before trying again, then an hour. An enrolled subfolder of a larger repo, a repo
+> enrolled with `--cap`, and Windows still build inside the hook.
 >
 > If you end up with both wired anyway it is handled, not fatal: Claude Code runs
 > every matching hook, so the recorder fires twice, and the second fire sees the

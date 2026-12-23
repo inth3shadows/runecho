@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 
 	"github.com/inth3shadows/runecho/internal/gitutil"
 	"github.com/inth3shadows/runecho/internal/indexbuild"
@@ -20,27 +21,37 @@ const buildIndexFlag = "build-index"
 var startBuild = startDetachedBuild
 
 // backgroundBuilds reports whether repo's indexes may be built outside the hook.
-// Not without file locks, and not for an enrolled subfolder: the hook's root is
-// the whole git working tree, so a build that is allowed to finish would put all
-// of it into the subfolder's enrollment. When git cannot tell, it might be one.
+// Not without file locks. Not for an enrolled subfolder: the hook's root is the
+// whole git working tree, so a build that is allowed to finish would put all of
+// it into the subfolder's enrollment. Not for a capped enrollment either, which a
+// build would index past its cap. Those keep the build inside the hook.
 func backgroundBuilds(repo *snapshot.Repo) bool {
-	if !store.CanLock {
+	if !store.CanLock || repo.FileCap > 0 {
 		return false
 	}
+	// The enrolled folder may be gone: a removed worktree, whose siblings still
+	// use the enrollment, or a subfolder missing from the current branch. Its
+	// nearest existing parent tells them apart.
 	root := repo.EffectiveSourceRoot()
-	b, err := os.Stat(root)
-	if err != nil {
-		return false
+	dir, missing := root, false
+	for {
+		if _, err := os.Stat(dir); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
+			return false
+		}
+		dir, missing = filepath.Dir(dir), true
 	}
-	top, err := gitutil.TopLevel(root)
+	top, err := gitutil.TopLevel(dir)
 	if err != nil {
 		// 128 is git's own refusal: not in a working tree, so not a subfolder of
 		// one. A timeout or a failure to run git is no answer.
 		var exit *exec.ExitError
 		return errors.As(err, &exit) && exit.ExitCode() == 128
 	}
-	a, err := os.Stat(top)
-	return err == nil && os.SameFile(a, b)
+	a, errA := os.Stat(top)
+	b, errB := os.Stat(root)
+	return !missing && errA == nil && errB == nil && os.SameFile(a, b)
 }
 
 // runBuildIndex is the background build. It has no terminal and nobody waits for

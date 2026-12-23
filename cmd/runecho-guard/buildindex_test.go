@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,9 +141,7 @@ func TestBuildInterleavings(t *testing.T) {
 	}{
 		{"first-pass", true, false, "build-running"},
 		{"first-pass", false, false, ""},
-		// The new file makes the build look again. The hook gets the lock before
-		// or after that round, and either is right.
-		{"locked", true, true, "build-running unchanged"},
+		{"locked", true, true, "unchanged"},
 		{"locked", false, false, ""},
 		{"hashed", true, true, "refreshed"},
 		{"saved", true, true, "refreshed"},
@@ -160,12 +157,10 @@ func TestBuildInterleavings(t *testing.T) {
 					waiting <- struct{}{}
 				}
 			}
-			made := false
 			indexbuild.OnPoint = func(point string) {
-				if point != tc.point || made {
+				if point != tc.point {
 					return
 				}
-				made = true
 				e6Write(t, b, "package x\n\nfunc Late() {}\n")
 				switch {
 				case tc.waits:
@@ -179,8 +174,8 @@ func TestBuildInterleavings(t *testing.T) {
 
 			runBuildIndex(wt2, "r")
 			if tc.hook {
-				if got := <-outcome; !slices.Contains(strings.Fields(tc.result), got) {
-					t.Errorf("hook outcome = %q, want one of %q", got, tc.result)
+				if got := <-outcome; got != tc.result {
+					t.Errorf("hook outcome = %q, want %q", got, tc.result)
 				}
 			}
 			x, err := ir.Load(filepath.Join(wt2, ".ai", "ir.json"))
@@ -197,31 +192,72 @@ func TestBuildInterleavings(t *testing.T) {
 	}
 }
 
-// TestBuildWithoutChangesLeavesStoreAlone: a commit starts a build, but if the
-// tree is what the index already holds, the snapshot shared with other worktrees
-// must stay.
-func TestBuildWithoutChangesLeavesStoreAlone(t *testing.T) {
-	wt1, wt2 := twoWorktrees(t)
-	b := filepath.Join(wt2, "b.go")
-	e6Write(t, b, "package x\n\nfunc OnlyInSecond() {}\n")
-	refreshIRForFile(b)
-	if asksAbout(t, wt2, "OnlyInSecond") {
-		t.Fatal("precondition: OnlyInSecond should be known after its own edit")
+// TestBuildAlwaysWritesStore: ir.json being current does not mean the store is.
+func TestBuildAlwaysWritesStore(t *testing.T) {
+	setup := func(t *testing.T) (wt1, wt2 string) {
+		wt1, wt2 = twoWorktrees(t)
+		b := filepath.Join(wt2, "b.go")
+		e6Write(t, b, "package x\n\nfunc Mine() {}\n")
+		refreshIRForFile(b)
+		if asksAbout(t, wt2, "Mine") {
+			t.Fatal("precondition: Mine should be known after its own edit")
+		}
+		return wt1, wt2
+	}
+	commitThenEdit := func(t *testing.T, wt2 string) {
+		t.Helper()
+		gitRun(t, wt2, "add", ".")
+		gitRun(t, wt2, "commit", "-qm", "mine")
+		refreshIRForFile(filepath.Join(wt2, "README.md"))
 	}
 
-	gitRun(t, wt1, "commit", "-q", "--allow-empty", "-m", "empty")
-	built := 0
-	old := startBuild
-	t.Cleanup(func() { startBuild = old })
-	startBuild = func(root, repo string) error { built++; return old(root, repo) }
-	refreshIRForFile(filepath.Join(wt1, "README.md"))
-	refreshIRForFile(filepath.Join(wt1, "README.md"))
-	if built != 1 {
-		t.Errorf("builds = %d, want 1 for the new commit", built)
-	}
-	if asksAbout(t, wt2, "OnlyInSecond") {
-		t.Error("a build that changed nothing made a sibling's function unknown")
-	}
+	// The post-commit hook reindexes the enrolled root, not the worktree that
+	// committed, and that snapshot is then the newest.
+	t.Run("after a reindex of the enrolled root", func(t *testing.T) {
+		wt1, wt2 := setup(t)
+		db, err := snapshot.Open(filepath.Join(os.Getenv("RUNECHO_HOME"), "history.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := ir.Load(filepath.Join(wt1, ".ai", "ir.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := db.SaveReindexSnapshot(1, "", wt1, x); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+		if !asksAbout(t, wt2, "Mine") {
+			t.Fatal("precondition: the reindex should hide Mine")
+		}
+		commitThenEdit(t, wt2)
+		if asksAbout(t, wt2, "Mine") {
+			t.Error("a worktree's own function is still unknown after a commit and a build")
+		}
+	})
+
+	t.Run("after a hook cut off before the store write", func(t *testing.T) {
+		_, wt2 := setup(t)
+		c := filepath.Join(wt2, "c.go")
+		e6Write(t, c, "package x\n\nfunc Lost() {}\n")
+		func() {
+			defer func() { _ = recover() }()
+			refreshStepHook = func(step string) {
+				if step == "roll" {
+					panic("cut off")
+				}
+			}
+			defer func() { refreshStepHook = nil }()
+			refreshIRForFile(c)
+		}()
+		if !asksAbout(t, wt2, "Lost") {
+			t.Fatal("precondition: Lost should not have reached the store")
+		}
+		commitThenEdit(t, wt2)
+		if asksAbout(t, wt2, "Lost") {
+			t.Error("an edit that never reached the store is still unknown after a build")
+		}
+	})
 }
 
 // TestBackgroundBuilds: only a clear answer that the root is not a subfolder
@@ -229,7 +265,7 @@ func TestBuildWithoutChangesLeavesStoreAlone(t *testing.T) {
 func TestBackgroundBuilds(t *testing.T) {
 	base := t.TempDir()
 	repo, plain := filepath.Join(base, "repo"), filepath.Join(base, "plain")
-	bare := filepath.Join(base, "bare")
+	bare := filepath.Join(plain, "bare")
 	sub := filepath.Join(repo, "pkg")
 	for _, dir := range []string{sub, plain, bare} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -248,7 +284,12 @@ func TestBackgroundBuilds(t *testing.T) {
 	check(plain, true)
 	check(bare, true)
 	check(sub, false)
-	check(filepath.Join(repo, "removed"), false)
+	check(filepath.Join(repo, "removed", "folder"), false)
+	check(filepath.Join(plain, "removed-worktree"), true)
+	check(filepath.Join(bare, "removed-worktree"), true)
+	if backgroundBuilds(&snapshot.Repo{Path: repo, FileCap: 10}) {
+		t.Error("a capped enrollment may be built past its cap")
+	}
 
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 3\n"), 0o755); err != nil {

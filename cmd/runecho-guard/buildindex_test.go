@@ -6,12 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/inth3shadows/runecho/internal/indexbuild"
 	"github.com/inth3shadows/runecho/internal/ir"
+	"github.com/inth3shadows/runecho/internal/snapshot"
 	"github.com/inth3shadows/runecho/internal/store"
 	"github.com/inth3shadows/runecho/internal/version"
 )
@@ -140,7 +142,9 @@ func TestBuildInterleavings(t *testing.T) {
 	}{
 		{"first-pass", true, false, "build-running"},
 		{"first-pass", false, false, ""},
-		{"locked", true, true, "unchanged"},
+		// The new file makes the build look again. The hook gets the lock before
+		// or after that round, and either is right.
+		{"locked", true, true, "build-running unchanged"},
 		{"locked", false, false, ""},
 		{"hashed", true, true, "refreshed"},
 		{"saved", true, true, "refreshed"},
@@ -156,10 +160,12 @@ func TestBuildInterleavings(t *testing.T) {
 					waiting <- struct{}{}
 				}
 			}
+			made := false
 			indexbuild.OnPoint = func(point string) {
-				if point != tc.point {
+				if point != tc.point || made {
 					return
 				}
+				made = true
 				e6Write(t, b, "package x\n\nfunc Late() {}\n")
 				switch {
 				case tc.waits:
@@ -173,8 +179,8 @@ func TestBuildInterleavings(t *testing.T) {
 
 			runBuildIndex(wt2, "r")
 			if tc.hook {
-				if got := <-outcome; got != tc.result {
-					t.Errorf("hook outcome = %q, want %q", got, tc.result)
+				if got := <-outcome; !slices.Contains(strings.Fields(tc.result), got) {
+					t.Errorf("hook outcome = %q, want one of %q", got, tc.result)
 				}
 			}
 			x, err := ir.Load(filepath.Join(wt2, ".ai", "ir.json"))
@@ -189,6 +195,67 @@ func TestBuildInterleavings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBuildWithoutChangesLeavesStoreAlone: a commit starts a build, but if the
+// tree is what the index already holds, the snapshot shared with other worktrees
+// must stay.
+func TestBuildWithoutChangesLeavesStoreAlone(t *testing.T) {
+	wt1, wt2 := twoWorktrees(t)
+	b := filepath.Join(wt2, "b.go")
+	e6Write(t, b, "package x\n\nfunc OnlyInSecond() {}\n")
+	refreshIRForFile(b)
+	if asksAbout(t, wt2, "OnlyInSecond") {
+		t.Fatal("precondition: OnlyInSecond should be known after its own edit")
+	}
+
+	gitRun(t, wt1, "commit", "-q", "--allow-empty", "-m", "empty")
+	built := 0
+	old := startBuild
+	t.Cleanup(func() { startBuild = old })
+	startBuild = func(root, repo string) error { built++; return old(root, repo) }
+	refreshIRForFile(filepath.Join(wt1, "README.md"))
+	refreshIRForFile(filepath.Join(wt1, "README.md"))
+	if built != 1 {
+		t.Errorf("builds = %d, want 1 for the new commit", built)
+	}
+	if asksAbout(t, wt2, "OnlyInSecond") {
+		t.Error("a build that changed nothing made a sibling's function unknown")
+	}
+}
+
+// TestBackgroundBuilds: only a clear answer that the root is not a subfolder
+// allows a build that may finish.
+func TestBackgroundBuilds(t *testing.T) {
+	base := t.TempDir()
+	repo, plain := filepath.Join(base, "repo"), filepath.Join(base, "plain")
+	bare := filepath.Join(base, "bare")
+	sub := filepath.Join(repo, "pkg")
+	for _, dir := range []string{sub, plain, bare} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitRun(t, repo, "init", "-q")
+	gitRun(t, bare, "init", "-q", "--bare")
+	check := func(root string, want bool) {
+		t.Helper()
+		if got := backgroundBuilds(&snapshot.Repo{Path: root}); got != want {
+			t.Errorf("%s: %v, want %v", strings.TrimPrefix(root, base), got, want)
+		}
+	}
+	check(repo, true)
+	check(plain, true)
+	check(bare, true)
+	check(sub, false)
+	check(filepath.Join(repo, "removed"), false)
+
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec sleep 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	check(sub, false) // git is too slow to say
 }
 
 // TestDetachedBuildOutlivesHook runs the hook as a real process: it must return

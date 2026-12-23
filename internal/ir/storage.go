@@ -368,9 +368,9 @@ func ensureSelfIgnore(dir string) {
 	_ = linkSelfIgnore(tmp.Name(), target)
 }
 
-// RemoveSaved deletes what Save wrote under root, then .ai and root themselves
-// if that leaves them empty. For a build whose worktree was removed while it was
-// saving. A symlinked .ai is left alone: its target is not part of the root.
+// RemoveSaved deletes what Save wrote under root, then .ai if that leaves it
+// empty. For a build whose worktree was removed while it was saving. A symlinked
+// .ai is left alone: its target is not part of the root.
 func RemoveSaved(root string) {
 	dir := filepath.Join(root, ".ai")
 	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
@@ -381,8 +381,7 @@ func RemoveSaved(root string) {
 	if b, err := os.ReadFile(ignore); err == nil && string(b) == selfIgnoreContent {
 		_ = os.Remove(ignore)
 	}
-	_ = os.Remove(dir) // both fail, harmlessly, on a directory with content
-	_ = os.Remove(root)
+	_ = os.Remove(dir) // fails, harmlessly, on a directory with content
 }
 
 // maxIRBytes caps the size of an .ai/ir.json Load will read into memory. The IR

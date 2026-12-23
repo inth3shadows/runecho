@@ -172,10 +172,12 @@ starts `runecho-guard --build-index` in its own session and returns.
 - **Two passes.** The first reads the tree without holding any lock an edit waits
   for (5 minutes). The second holds the refresh lock, re-hashes every file and
   re-reads what changed (30 seconds), then saves `ir.json` and the `auto`
-  snapshot. An edit made during the first pass is therefore included.
+  snapshot. An edit made during the first pass is therefore included. If files
+  appeared or disappeared in between, it starts over, up to three times. A build
+  that finds nothing new writes neither. The enrollment's file cap applies.
 - **State.** `$RUNECHO_HOME/index-builds/` holds one `.json` and one `.lock` per
   worktree path: the last built `HEAD`, the release, the result and, after a
-  failure, why. Both can be deleted at any time.
+  failure, why. Both can be deleted when no build is running.
 - **After a failure** (time limit, crash, files that keep disappearing), no new
   build starts for 10 minutes, or an hour from the second in a row. An index over
   the 100 MiB that can be read back is not retried until the next release.

@@ -51,6 +51,15 @@ func TestRemoveSavedKeepsOtherFiles(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".ai", "ir.json")); err == nil {
 		t.Error("ir.json is still there")
 	}
+
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skip(err)
+	}
+	RemoveSaved(link)
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("the link to the root was removed: %v", err)
+	}
 }
 
 func TestParseTimeout(t *testing.T) {

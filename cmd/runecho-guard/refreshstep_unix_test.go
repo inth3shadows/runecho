@@ -61,8 +61,8 @@ func TestOutcomeTimeoutNamesStepAndFile(t *testing.T) {
 		file = filepath.Join(repo, "a.go")
 		e6Write(t, file, "package x\n\nfunc A() {}\n")
 		enrollForRefresh(t, home, repo)
-		if got := refreshIRForFile(file); got != "bootstrapped" {
-			t.Fatalf("setup refresh = %q, want bootstrapped", got)
+		if got := refreshIRForFile(file); got != "build-start" {
+			t.Fatalf("setup refresh = %q, want build-start", got)
 		}
 		e6Write(t, file, "package x\n\nfunc A() {}\n\nfunc B() {}\n")
 		return file, home, filepath.Join(repo, ".ai", "ir.json")
@@ -91,6 +91,7 @@ func TestOutcomeTimeoutNamesStepAndFile(t *testing.T) {
 		if err := os.Remove(irPath); err != nil {
 			t.Fatal(err)
 		}
+		replaceStartBuild(t) // a build would open the FIFO again, and wait forever
 		// Opening a FIFO for reading blocks until something opens it to write.
 		if err := syscall.Mkfifo(irPath, 0o600); err != nil {
 			t.Skipf("mkfifo: %v", err)
@@ -179,8 +180,8 @@ func TestRefreshSteps_InOrder(t *testing.T) {
 	t.Cleanup(func() { refreshStepHook = nil })
 
 	for _, tc := range []struct{ file, outcome, steps string }{
-		{file, "bootstrapped", "resolve lock-wait load parse save roll+ir close+ir"},
-		{file, "unchanged", "resolve+ir lock-wait+ir load+ir parse+ir close+ir"},
+		{file, "build-start", "resolve lock-wait load parse build close+ir"},
+		{file, "unchanged", "resolve+ir lock-wait+ir load+ir parse+ir build+ir close+ir"},
 		{filepath.Join(t.TempDir(), "b.go"), "no-repo", "resolve+ir close+ir"},
 	} {
 		got = nil

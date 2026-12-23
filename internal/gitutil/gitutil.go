@@ -117,6 +117,16 @@ func AbsGitDir(dir string) (string, error) {
 	return CommonDir(dir)
 }
 
+// Head returns the commit checked out in dir. It fails when there is none: not a
+// git working tree, or a branch with no commits yet.
+func Head(dir string) (string, error) {
+	out, err := runGit(dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 // DescribeTag returns the nearest tag reachable from HEAD in the repo containing
 // dir (equivalent to `git describe --tags --abbrev=0`). It reads only tags that
 // already exist locally — it never fetches — so it answers "what release is this

@@ -2,8 +2,10 @@ package ir
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -252,18 +254,29 @@ func (ir *IR) UnmarshalJSON(data []byte) error {
 
 // Save writes IR to a file with deterministic formatting.
 // If path is empty string, uses DefaultIRPath.
-func (ir *IR) Save(path string) error {
+func (ir *IR) Save(path string) error { return ir.save(path, 0) }
+
+// ErrTooLarge is returned by SaveReadable for an index Load would refuse.
+var ErrTooLarge = errors.New("IR exceeds the size cap Load accepts")
+
+// SaveReadable is Save, except that an index too large for Load is not written:
+// the background build would otherwise repeat a build nothing can read.
+func (ir *IR) SaveReadable(path string) error { return ir.save(path, maxIRBytes) }
+
+func (ir *IR) save(path string, max int) error {
 	if path == "" {
 		path = DefaultIRPath
 	}
 
 	// Ensure the parent dir exists — the DefaultIRPath default (.ai/ir.json)
-	// must work standalone, not only when the caller pre-created .ai/.
+	// must work standalone, not only when the caller pre-created .ai/. Only that
+	// one level: MkdirAll would bring back a worktree removed during a build, and
+	// `git worktree add` then refuses the path (#580).
 	if dir := filepath.Dir(path); dir != "." {
 		// 0700 dir / 0600 file (below): the IR holds symbol and import names
 		// derived from the source; keep it owner-only rather than world-readable
 		// on a shared host, consistent with the central store's perms.
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("failed to create IR dir: %w", err)
 		}
 		if filepath.Base(dir) == ".ai" {
@@ -274,6 +287,9 @@ func (ir *IR) Save(path string) error {
 	data, err := json.Marshal(ir)
 	if err != nil {
 		return fmt.Errorf("failed to marshal IR: %w", err)
+	}
+	if max > 0 && len(data) > max {
+		return ErrTooLarge
 	}
 
 	// Reap temp files orphaned by a prior crash/kill between CreateTemp and Rename
@@ -350,6 +366,22 @@ func ensureSelfIgnore(dir string) {
 		return
 	}
 	_ = linkSelfIgnore(tmp.Name(), target)
+}
+
+// RemoveSaved deletes what Save wrote under root, then .ai if that leaves it
+// empty. For a build whose worktree was removed while it was saving. A symlinked
+// .ai is left alone: its target is not part of the root.
+func RemoveSaved(root string) {
+	dir := filepath.Join(root, ".ai")
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return
+	}
+	_ = os.Remove(filepath.Join(dir, "ir.json"))
+	ignore := filepath.Join(dir, ".gitignore")
+	if b, err := os.ReadFile(ignore); err == nil && string(b) == selfIgnoreContent {
+		_ = os.Remove(ignore)
+	}
+	_ = os.Remove(dir) // fails, harmlessly, on a directory with content
 }
 
 // maxIRBytes caps the size of an .ai/ir.json Load will read into memory. The IR

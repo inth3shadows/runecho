@@ -584,6 +584,7 @@ func runOutcomeMode(in io.Reader) int {
 			Edits     []editOp `json:"edits"`
 		} `json:"tool_input"`
 	}
+	refreshAt.Store(nil)
 	setDecisionSession("")
 	setDecisionModel("", "")
 	setDecisionCall("")
@@ -634,7 +635,9 @@ func runOutcomeMode(in io.Reader) int {
 // log: refreshed / bootstrapped / unchanged / no-repo / <something>-fail.
 func refreshIRForFile(filePath string) (outcome string) {
 	defer func() { e6debug(filePath, outcome) }()
+	step := func(name string) { refreshAt.Store(&refreshPoint{file: filePath, step: name}) }
 
+	step("resolve")
 	storeDir, err := runechoDir()
 	if err != nil {
 		return "no-store-dir"
@@ -690,7 +693,9 @@ func refreshIRForFile(filePath string) (outcome string) {
 	// unchanged/fail outcomes where nothing is ever saved. Holding the lock
 	// across a bootstrap Generate is deliberate: a waiter then takes the cheap
 	// UpdateFile path against the fresh IR instead of repeating the full walk.
+	step("lock-wait")
 	store.WithFileLock(store.RefreshLockPath(storeDir, repo.ID), func() {
+		step("load")
 		// Re-read the repo row now that the lock is held: a concurrent hook may
 		// have bootstrapped while we waited, and TouchRepo below must not
 		// clobber its fresh full-walk coverage counters with the stale values
@@ -708,6 +713,7 @@ func refreshIRForFile(filePath string) (outcome string) {
 		// a bootstrap Generate re-walks the whole tree and yields fresh, authoritative
 		// counts that must replace the stale ones (else coverage can exceed 100%).
 		parseErrors, supportedSeen := repo.ParseErrors, repo.SupportedSeen
+		step("parse")
 		if loadErr != nil || existing == nil || existing.Version != ir.IRVersion {
 			// No usable IR file yet — bootstrap with a full generate (one-time cost).
 			full, stats, genErr := gen.Generate(srcRoot)
@@ -726,10 +732,12 @@ func refreshIRForFile(filePath string) (outcome string) {
 			return
 		}
 
+		step("save")
 		if err := updated.Save(irPath); err != nil {
 			outcome = "save-fail"
 			return
 		}
+		step("roll")
 		// Roll the single "auto" snapshot: delete the prior one and write the fresh
 		// one in ONE transaction, so concurrent PostToolUse hooks can't leave two.
 		if _, err := db.RollAutoSnapshot(repo.ID, "", srcRoot, updated); err != nil {
@@ -1727,7 +1735,11 @@ func deferOnPanic(name string, out io.Writer, fn func(io.Writer) int) (code int)
 		// clean up and no data race to guard against.
 		warnf("%s exceeded %s — edit deferred, NOT blocked (timeout)", name, guardTimeout)
 		abandonDecisionModel()
-		logDecision(decisionRecord{Mode: hookModeLabel(name), Decision: "defer", Reason: "timeout"})
+		rec := decisionRecord{Mode: hookModeLabel(name), Decision: "defer", Reason: "timeout"}
+		if at := refreshAt.Load(); at != nil && rec.Mode == "outcome" {
+			rec.File, rec.Step = at.file, at.step
+		}
+		logDecision(rec)
 		return 0
 	}
 }

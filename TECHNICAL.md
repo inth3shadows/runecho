@@ -1016,7 +1016,13 @@ why. Defer
 reasons: `clean`, `stale-ir`, `no-repo` (which since #402 also covers a machine
 with no store at all — previously `store-degraded`, and in practice unlogged,
 since the log needs the same directory), `store-degraded`, `check-degraded`,
-`schema-newer`, `unknown-lang`, `bad-path`, `empty-input`, `parse-fail`. Ask
+`schema-newer`, `unknown-lang`, `bad-path`, `empty-input`, `parse-fail`,
+`timeout`, `panic`. A `timeout` with `mode: outcome` is an index refresh that
+ran out of time after an edit. Since #580 it carries `file` and `step`, the part
+it was in: `resolve` (find the repo), `lock-wait`, `load` (read `ir.json`),
+`parse` (one file, or the whole tree when there is no usable `ir.json`), `save`,
+or `roll` (write the snapshot to `history.db`). Neither is present if it stalled
+before the refresh began. Ask
 reasons name the checks that fired, joined with `+` when several do:
 `violations`, `file-scope`, `qualified`, `deps-go`, `dangling`,
 `dropped-import`, `call-shape` (and a `contract` prefix for

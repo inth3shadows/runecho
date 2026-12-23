@@ -37,10 +37,12 @@ For scale, on the same repo: `codegraph query` = 237 tokens, `codegraph explore`
 ## What this says
 
 **1. The guard's zero is real, and it is structural — not a tuning result.**
-A clean check writes *nothing* to stdout. It is a `PreToolUse` hook, so the agent
-never decides to call it and never pays to find out it exists. It costs 100
-tokens on the edits it actually stops, which is the entire bill. Nothing else
-measured here is free at rest.
+A clean check on a fresh index writes *nothing* to stdout. It is a `PreToolUse`
+hook, so the agent never decides to call it and never pays to find out it exists. It costs 100
+tokens on the edits it flags. Two short notes are not in that figure: a one-line
+advisory on each unflagged edit while the index is more than 24 hours old, and a
+one-time notice in a git repo that isn't enrolled. Nothing else measured here is
+free at rest.
 
 **2. The MCP server is not free, and the README used to imply it was.**
 `tools/list` is 968 tokens injected at session start whether or not a single tool

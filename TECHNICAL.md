@@ -235,7 +235,7 @@ root). Three reference shapes are checked, all unqualified — `Foo(`, never
 
 ### What the guard can see, per tool
 
-"The same code produces the same answer" is true **per surface**, and the
+"The same inputs produce the same answer" is true **per surface**, and the
 surfaces differ in how much code they hand over. Writing that down makes the
 determinism claim checkable rather than merely asserted, and it is the fact any
 whole-file check has to be designed around (#333's Write-only v1 is exactly

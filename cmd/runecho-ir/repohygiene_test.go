@@ -72,9 +72,11 @@ func hasMainPackage(t *testing.T, dir string) bool {
 	return false
 }
 
-// TestInstallIgnoresStrayGitDir: freshen builds in a temp dir, and an empty .git
-// folder above it made every build fail with "error obtaining VCS status".
-func TestInstallIgnoresStrayGitDir(t *testing.T) {
+// runInstallSh runs the real install.sh in a tree whose three commands are the
+// given sources ("" for an empty main), under a folder with an empty .git. It
+// returns the folder the binaries went to.
+func runInstallSh(t *testing.T, sources map[string]string) (bin, out string, err error) {
+	t.Helper()
 	for _, tool := range []string{"bash", "go", "git"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip(tool + " not available")
@@ -87,9 +89,8 @@ func TestInstallIgnoresStrayGitDir(t *testing.T) {
 	base := t.TempDir()
 	tree, bin := filepath.Join(base, "build"), filepath.Join(base, "bin")
 	files := map[string]string{"install.sh": string(script), "go.mod": "module github.com/inth3shadows/runecho\n\ngo 1.26\n"}
-	names := []string{"runecho-ir", "runecho-mcp", "runecho-guard"}
-	for _, name := range names {
-		files["cmd/"+name+"/main.go"] = "package main\n\nfunc main() {}\n"
+	for _, name := range []string{"runecho-ir", "runecho-mcp", "runecho-guard"} {
+		files["cmd/"+name+"/main.go"] = "package main\n\nfunc main() {}\n" + sources[name]
 	}
 	for name, content := range files {
 		path := filepath.Join(tree, filepath.FromSlash(name))
@@ -106,12 +107,34 @@ func TestInstallIgnoresStrayGitDir(t *testing.T) {
 	cmd := exec.Command("bash", filepath.Join(tree, "install.sh"))
 	cmd.Dir = tree
 	cmd.Env = append(os.Environ(), "RUNECHO_BIN_DIR="+bin, "RUNECHO_VERSION=v0.0.1", "GOFLAGS=")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	b, err := cmd.CombinedOutput()
+	return bin, string(b), err
+}
+
+// freshen builds in a temp dir, and an empty .git folder above it made every
+// build fail with "error obtaining VCS status".
+func TestInstallIgnoresStrayGitDir(t *testing.T) {
+	bin, out, err := runInstallSh(t, nil)
+	if err != nil {
 		t.Fatalf("install.sh: %v\n%s", err, out)
 	}
-	for _, name := range names {
+	for _, name := range []string{"runecho-ir", "runecho-mcp", "runecho-guard"} {
 		if _, err := exec.LookPath(filepath.Join(bin, name)); err != nil {
 			t.Errorf("not built: %v", err)
+		}
+	}
+}
+
+// freshen compares only runecho-ir's version with origin's, so runecho-ir must
+// not be replaced when another binary fails to build, or nothing would retry.
+func TestInstallFailureLeavesRunechoIR(t *testing.T) {
+	for _, broken := range []string{"runecho-mcp", "runecho-guard"} {
+		bin, out, err := runInstallSh(t, map[string]string{broken: "var x int = nope\n"})
+		if err == nil {
+			t.Fatalf("install.sh passed with a broken %s:\n%s", broken, out)
+		}
+		if _, err := os.Stat(filepath.Join(bin, "runecho-ir")); err == nil {
+			t.Errorf("runecho-ir was replaced although %s failed to build", broken)
 		}
 	}
 }

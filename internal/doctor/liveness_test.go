@@ -108,6 +108,12 @@ func TestClassifyFreshenLog_NotUpdatedIsWarn(t *testing.T) {
 	if r.Remedy == "" || r.Remedy == freshenRemedy {
 		t.Errorf("remedy %q should not say the job is not running", r.Remedy)
 	}
+	// A build error comes at the end of a long message.
+	long := strings.Repeat("go: downloading x | ", 30)
+	r = classify(strings.Replace(failed, "exit status 1\n", long+"undefined: nope\n", 1), false, nil)
+	if !strings.Contains(r.Detail, "v0.91.7 FAILED") || !strings.Contains(r.Detail, "undefined: nope") || len(r.Detail) > 300 {
+		t.Errorf("detail %q should be short and keep both ends", r.Detail)
+	}
 	// Only the newest run counts.
 	r = classify(failed+"2026-11-06T13:40:00Z freshen: installed v0.91.7 is up to date\n", false, nil)
 	if r.Status != OK {

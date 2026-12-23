@@ -166,7 +166,9 @@ VERSION_LDFLAGS="-X github.com/inth3shadows/runecho/internal/version.Version=$RU
 
 # -buildvcs=false: freshen builds in a temp dir, and a stray .git above it would
 # otherwise fail the build. Nothing reads that stamp; the version is set above.
-for cmd in runecho-ir runecho-mcp runecho-guard; do
+# runecho-ir goes last: freshen retries until runecho-ir is new, so it must not be
+# replaced before the others have built.
+for cmd in runecho-mcp runecho-guard runecho-ir; do
   echo "Building $cmd..."
   go build -buildvcs=false -tags "$GRAMMAR_TAGS" -ldflags "$VERSION_LDFLAGS" -o "$BIN_DIR/$cmd$EXE" "./cmd/$cmd"
   echo "  Built: $BIN_DIR/$cmd$EXE"

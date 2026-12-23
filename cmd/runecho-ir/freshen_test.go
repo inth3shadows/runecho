@@ -89,6 +89,12 @@ func freshenOut(t *testing.T, clone string) string {
 	return out.String()
 }
 
+// markedNotUpdated reports whether the run's line tells doctor that a newer
+// release exists and was not installed.
+func markedNotUpdated(out string) bool {
+	return strings.Contains(out, " freshen: "+doctor.FreshenNotUpdated)
+}
+
 func TestFreshen_InstallsNewestOriginTag(t *testing.T) {
 	clone := clonedRunechoRepo(t, "v0.17.0")
 	upstreamInstall := readFile(t, filepath.Join(clone, "install.sh"))
@@ -195,8 +201,8 @@ func TestFreshen_TagOffDefaultBranchIsSkipped(t *testing.T) {
 	trustGit(t, up, "tag", "v0.18.0")
 	trustGit(t, up, "checkout", "-q", "master")
 	withSeams(t, "v0.17.0") // any rebuild fails the test
-	if out := freshenOut(t, clone); !strings.Contains(out, "not contained") {
-		t.Errorf("want a 'not contained' line:\n%s", out)
+	if out := freshenOut(t, clone); !strings.Contains(out, "not contained") || !markedNotUpdated(out) {
+		t.Errorf("want a marked 'not contained' line:\n%s", out)
 	}
 }
 
@@ -215,8 +221,8 @@ func TestFreshen_NeverDowngradesOrRebuildsWhenCurrent(t *testing.T) {
 func TestFreshen_UnstampedInstallIsNotManaged(t *testing.T) {
 	clone := clonedRunechoRepo(t, "v0.17.0")
 	withSeams(t, "dev")
-	if out := freshenOut(t, clone); !strings.Contains(out, "unstamped") {
-		t.Errorf("want an 'unstamped' line:\n%s", out)
+	if out := freshenOut(t, clone); !strings.Contains(out, "unstamped") || markedNotUpdated(out) {
+		t.Errorf("want an unmarked 'unstamped' line:\n%s", out)
 	}
 }
 
@@ -224,8 +230,8 @@ func TestFreshen_OriginUnreachableFailsOpen(t *testing.T) {
 	clone := clonedRunechoRepo(t, "v0.17.0")
 	trustGit(t, clone, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "nonexistent"))
 	withSeams(t, "v0.16.1")
-	if out := freshenOut(t, clone); !strings.Contains(out, "cannot list origin's tags") {
-		t.Errorf("want a 'cannot list' line:\n%s", out)
+	if out := freshenOut(t, clone); !strings.Contains(out, "cannot list origin's tags") || markedNotUpdated(out) {
+		t.Errorf("want an unmarked 'cannot list' line:\n%s", out)
 	}
 }
 
@@ -239,8 +245,8 @@ func TestFreshen_ForeignExportRefused(t *testing.T) {
 	trustGit(t, up, "commit", "-qam", "swap module")
 	trustGit(t, up, "tag", "v0.18.0")
 	withSeams(t, "v0.17.0")
-	if out := freshenOut(t, clone); !strings.Contains(out, "not the runecho source") {
-		t.Errorf("want a refusal line:\n%s", out)
+	if out := freshenOut(t, clone); !strings.Contains(out, "not the runecho source") || !markedNotUpdated(out) {
+		t.Errorf("want a marked refusal line:\n%s", out)
 	}
 }
 
@@ -248,8 +254,8 @@ func TestFreshen_OptOutEnv(t *testing.T) {
 	clone := clonedRunechoRepo(t, "v0.17.0")
 	withSeams(t, "v0.16.1")
 	t.Setenv("RUNECHO_NO_AUTO_INSTALL", "1")
-	if out := freshenOut(t, clone); !strings.Contains(out, "RUNECHO_NO_AUTO_INSTALL") {
-		t.Errorf("want the opt-out named:\n%s", out)
+	if out := freshenOut(t, clone); !strings.Contains(out, "RUNECHO_NO_AUTO_INSTALL") || markedNotUpdated(out) {
+		t.Errorf("want the opt-out named, unmarked:\n%s", out)
 	}
 }
 
@@ -276,8 +282,8 @@ func TestFreshen_ReinstallThatDidNotAdvanceIsReported(t *testing.T) {
 	}
 }
 
-// Every run that found a newer release and did not install it is marked, so
-// doctor can warn; no other run is.
+// A run that found a newer release and did not install it is marked, so doctor
+// can warn. The skips above check their own line.
 func TestFreshen_NotUpdatedIsMarked(t *testing.T) {
 	cases := []struct {
 		name, installed string
@@ -305,7 +311,7 @@ func TestFreshen_NotUpdatedIsMarked(t *testing.T) {
 				t.Cleanup(func() { fzGoroot, goCandidateDirs = origGoroot, origCands })
 			}
 			out := freshenOut(t, clone)
-			if got := strings.Contains(out, " freshen: "+doctor.FreshenNotUpdated); got != tc.want {
+			if got := markedNotUpdated(out); got != tc.want {
 				t.Errorf("marked = %v, want %v:\n%s", got, tc.want, out)
 			}
 		})

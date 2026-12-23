@@ -428,11 +428,11 @@ func newestFreshenLine(tail []byte, truncated bool) (ts time.Time, msg string, o
 	return time.Time{}, "", false
 }
 
-// freshenRemedy is shared by every "installed but not running" verdict.
 // FreshenNotUpdated starts the message of every freshen run that found a newer
 // release and did not install it. cmd/runecho-ir writes it; doctor warns on it.
 const FreshenNotUpdated = "not updated: "
 
+// freshenRemedy is shared by every "installed but not running" verdict.
 const freshenRemedy = "the freshen schedule is installed but not running — macOS: see the launchd checks above; " +
 	"Linux: confirm cron is running. Meanwhile 'runecho-ir version-check --reinstall' catches the binaries up"
 
@@ -479,14 +479,19 @@ func classifyFreshenLog(path string, tail []byte, truncated bool, readErr error,
 	if age < 0 {
 		age = 0
 	}
+	failed := strings.HasPrefix(msg, FreshenNotUpdated)
 	if r := []rune(msg); len(r) > 160 {
-		msg = string(r[:160]) + "…"
+		if failed { // the error is at the end of install.sh's output
+			msg = string(r[:60]) + " … " + string(r[len(r)-100:])
+		} else {
+			msg = string(r[:160]) + "…"
+		}
 	}
 	detail := fmt.Sprintf("last ran %s ago: %s (%s)", roughAge(age), msg, path)
-	if strings.HasPrefix(msg, FreshenNotUpdated) {
+	if failed {
 		return Result{Check: name, Status: Warn, Detail: detail,
-			Remedy: "the job runs but could not install the newest release; it retries hourly. The log has the full error, " +
-				"and 'runecho-ir version-check --reinstall' tries again now"}
+			Remedy: "the job runs but could not install the newest release; the log has the full error. It retries hourly, " +
+				"and 'runecho-ir version-check --reinstall' tries now (this warning then clears at the next hourly run)"}
 	}
 	return Result{Check: name, Status: OK, Detail: detail}
 }

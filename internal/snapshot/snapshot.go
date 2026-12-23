@@ -12,8 +12,8 @@ import (
 )
 
 // autoSnapshotLabel is the reserved label for the E6 rolling snapshot. It is
-// owned exclusively by RollAutoSnapshot / deleteAutoSnapshotsTx, which delete
-// every row carrying it on each edit. SaveSnapshot rejects it so a user
+// owned exclusively by RollAutoSnapshot / deleteAutoSnapshotsTx, which replace
+// or delete every snapshot carrying it. SaveSnapshot rejects it so a user
 // `snapshot --label=auto` cannot plant a "manual" snapshot that the next
 // auto-roll silently deletes (violating the "manual snapshots are never touched"
 // invariant) or that masquerades as the guard's freshness baseline in the interim.
@@ -49,23 +49,134 @@ func (db *DB) SaveSnapshot(repoID int64, sessionID, label, root string, irData *
 // transaction closes that window — SQLite serializes the writes, so the invariant
 // "at most one auto snapshot per repo" holds under concurrency. Manual snapshots
 // are never touched. Returns the new snapshot ID.
+//
+// Only files that differ from the previous auto snapshot are rewritten (#580):
+// rewriting every row took seconds on a large repo, longer than the hook has.
+// The rest move to the new snapshot, which still gets a new ID, so a diff that
+// already resolved the old one fails with ErrSnapshotGone rather than mixing
+// two versions. The stored rows end up exactly as a full write would leave them.
 func (db *DB) RollAutoSnapshot(repoID int64, sessionID, root string, irData *ir.IR) (int64, error) {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return 0, fmt.Errorf("begin roll tx: %w", err)
 	}
 	defer tx.Rollback()
-	if err := deleteAutoSnapshotsTx(tx, repoID); err != nil {
+	var prev int64
+	err = tx.QueryRow(`SELECT id FROM snapshots WHERE repo_id = ? AND label = ? ORDER BY id DESC LIMIT 1`,
+		repoID, autoSnapshotLabel).Scan(&prev)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("find auto snapshot: %w", err)
+	}
+	kept, err := matchingFilesTx(tx, prev, irData)
+	if err != nil {
 		return 0, err
 	}
-	id, err := writeSnapshotTx(tx, repoID, sessionID, autoSnapshotLabel, root, irData)
+	id, err := insertSnapshotTx(tx, repoID, sessionID, autoSnapshotLabel, root, irData.RootHash)
 	if err != nil {
+		return 0, err
+	}
+	move, err := tx.Prepare(`UPDATE files SET snapshot_id = ? WHERE id = ?`)
+	if err != nil {
+		return 0, fmt.Errorf("prepare file move: %w", err)
+	}
+	defer move.Close()
+	for path, fileID := range kept {
+		if _, err := move.Exec(id, fileID); err != nil {
+			return 0, fmt.Errorf("move unchanged file %q: %w", path, err)
+		}
+	}
+	// Whatever was not moved is out of date and goes with its snapshot.
+	if err := deleteSnapshotsTx(tx, `s.repo_id = ? AND s.label = ? AND s.id <> ?`, repoID, autoSnapshotLabel, id); err != nil {
+		return 0, fmt.Errorf("delete previous auto snapshots for repo %d: %w", repoID, err)
+	}
+	if err := insertFilesTx(tx, id, irData, kept); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit roll: %w", err)
 	}
 	return id, nil
+}
+
+// matchingFilesTx returns path -> files.id for the files stored under snapshotID
+// that are exactly what irData holds. Symbols and refs are compared as well as
+// the content hash: two worktrees can hold the same file read by different
+// RunEcho releases, and the store must follow the index it is given. They are
+// read per file, so files whose hash already differs cost nothing.
+func matchingFilesTx(tx *sql.Tx, snapshotID int64, irData *ir.IR) (map[string]int64, error) {
+	kept := map[string]int64{}
+	rows, err := tx.Query(`SELECT id, path, content_hash FROM files WHERE snapshot_id = ?`, snapshotID)
+	if err != nil {
+		return nil, fmt.Errorf("read stored files: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var path, hash string
+		if err := rows.Scan(&id, &path, &hash); err != nil {
+			return nil, fmt.Errorf("scan stored file: %w", err)
+		}
+		if file, ok := irData.Files[path]; ok && file.Hash == hash {
+			kept[path] = id
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read stored files: %w", err)
+	}
+
+	symStmt, err := tx.Prepare(`SELECT name, kind, sig_hash FROM symbols WHERE file_id = ? ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("prepare symbol read: %w", err)
+	}
+	defer symStmt.Close()
+	refStmt, err := tx.Prepare(`SELECT name FROM refs WHERE file_id = ? ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("prepare ref read: %w", err)
+	}
+	defer refStmt.Close()
+	for path, id := range kept {
+		file := irData.Files[path]
+		same, err := rowsMatch(symStmt, id, 3, len(file.Symbols), func(i int, row []string) bool {
+			s := file.Symbols[i]
+			return row[0] == s.Name && row[1] == s.Kind && row[2] == s.Hash
+		})
+		if err == nil && same {
+			same, err = rowsMatch(refStmt, id, 1, len(file.Refs), func(i int, row []string) bool {
+				return row[0] == file.Refs[i]
+			})
+		}
+		if err != nil {
+			return nil, fmt.Errorf("compare stored file %q: %w", path, err)
+		}
+		if !same {
+			delete(kept, path)
+		}
+	}
+	return kept, nil
+}
+
+// rowsMatch reports whether stmt returns exactly n rows of cols text columns for
+// id, each accepted by eq.
+func rowsMatch(stmt *sql.Stmt, id int64, cols, n int, eq func(i int, row []string) bool) (bool, error) {
+	rows, err := stmt.Query(id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	row, dest := make([]string, cols), make([]any, cols)
+	for i := range row {
+		dest[i] = &row[i]
+	}
+	i := 0
+	for ; rows.Next(); i++ {
+		if err := rows.Scan(dest...); err != nil {
+			return false, err
+		}
+		if i == n || !eq(i, row) {
+			return false, nil
+		}
+	}
+	return i == n, rows.Err()
 }
 
 // ReindexLabel is the label the reindex path (the hourly job and the
@@ -150,14 +261,25 @@ func (db *DB) SaveReindexSnapshot(repoID int64, sessionID, root string, irData *
 }
 
 // writeSnapshotTx inserts a full IR snapshot using the provided transaction and
-// returns the new snapshot ID. The insert logic lives here so SaveSnapshot and
-// RollAutoSnapshot share it (one writes in its own tx; the other prepends an
-// atomic delete of the prior auto snapshot).
+// returns the new snapshot ID. SaveSnapshot and SaveReindexSnapshot share it.
+// RollAutoSnapshot uses its two halves, to insert only the files that differ.
 func writeSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root string, irData *ir.IR) (int64, error) {
+	id, err := insertSnapshotTx(tx, repoID, sessionID, label, root, irData.RootHash)
+	if err != nil {
+		return 0, err
+	}
+	if err := insertFilesTx(tx, id, irData, nil); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
+// insertSnapshotTx inserts one snapshots row, without files.
+func insertSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root, rootHash string) (int64, error) {
 	ts := time.Now().UTC().Format(time.RFC3339)
 	res, err := tx.Exec(
 		`INSERT INTO snapshots (repo_id, session_id, label, timestamp, root, root_hash) VALUES (?, ?, ?, ?, ?, ?)`,
-		repoID, sessionID, label, ts, root, irData.RootHash,
+		repoID, sessionID, label, ts, root, rootHash,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("insert snapshot: %w", err)
@@ -166,11 +288,18 @@ func writeSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root string, ir
 	if err != nil {
 		return 0, fmt.Errorf("last insert id: %w", err)
 	}
+	return snapshotID, nil
+}
 
+// insertFilesTx writes irData's files, with their symbols and refs, under
+// snapshotID, leaving out the paths in skip.
+func insertFilesTx(tx *sql.Tx, snapshotID int64, irData *ir.IR, skip map[string]int64) error {
 	// Sort paths for determinism.
 	paths := make([]string, 0, len(irData.Files))
 	for p := range irData.Files {
-		paths = append(paths, p)
+		if _, ok := skip[p]; !ok {
+			paths = append(paths, p)
+		}
 	}
 	sort.Strings(paths)
 
@@ -178,19 +307,19 @@ func writeSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root string, ir
 	// per snapshot, and re-parsing the SQL per Exec is pure waste.
 	fileStmt, err := tx.Prepare(`INSERT INTO files (snapshot_id, path, content_hash) VALUES (?, ?, ?)`)
 	if err != nil {
-		return 0, fmt.Errorf("prepare file insert: %w", err)
+		return fmt.Errorf("prepare file insert: %w", err)
 	}
 	defer fileStmt.Close()
 	symStmt, err := tx.Prepare(`INSERT INTO symbols (file_id, name, kind, sig_hash) VALUES (?, ?, ?, ?)`)
 	if err != nil {
-		return 0, fmt.Errorf("prepare symbol insert: %w", err)
+		return fmt.Errorf("prepare symbol insert: %w", err)
 	}
 	defer symStmt.Close()
 	// OR IGNORE backstops the (file_id, name) unique index (schema V7); the
 	// generator already dedupes per file.
 	refStmt, err := tx.Prepare(`INSERT OR IGNORE INTO refs (file_id, name) VALUES (?, ?)`)
 	if err != nil {
-		return 0, fmt.Errorf("prepare ref insert: %w", err)
+		return fmt.Errorf("prepare ref insert: %w", err)
 	}
 	defer refStmt.Close()
 
@@ -198,11 +327,11 @@ func writeSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root string, ir
 		file := irData.Files[path]
 		fRes, err := fileStmt.Exec(snapshotID, path, file.Hash)
 		if err != nil {
-			return 0, fmt.Errorf("insert file %q: %w", path, err)
+			return fmt.Errorf("insert file %q: %w", path, err)
 		}
 		fileID, err := fRes.LastInsertId()
 		if err != nil {
-			return 0, fmt.Errorf("last insert id for file: %w", err)
+			return fmt.Errorf("last insert id for file: %w", err)
 		}
 
 		// Insert symbols (functions, classes, exports, imports). sig_hash is the
@@ -211,7 +340,7 @@ func writeSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root string, ir
 		// canonical, pre-correlated set, so no kind:name lookup is needed.
 		for _, sym := range file.Symbols {
 			if _, err := symStmt.Exec(fileID, sym.Name, sym.Kind, sym.Hash); err != nil {
-				return 0, fmt.Errorf("insert symbol %q: %w", sym.Name, err)
+				return fmt.Errorf("insert symbol %q: %w", sym.Name, err)
 			}
 		}
 
@@ -219,12 +348,12 @@ func writeSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root string, ir
 		// symbol loaders or structural diffs.
 		for _, name := range file.Refs {
 			if _, err := refStmt.Exec(fileID, name); err != nil {
-				return 0, fmt.Errorf("insert ref %q: %w", name, err)
+				return fmt.Errorf("insert ref %q: %w", name, err)
 			}
 		}
 	}
 
-	return snapshotID, nil
+	return nil
 }
 
 // GetLatestByLabel returns the most recent snapshot for repoID with the given label.

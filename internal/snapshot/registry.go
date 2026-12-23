@@ -280,10 +280,8 @@ func (db *DB) DeleteAutoSnapshots(repoID int64) error {
 }
 
 // deleteAutoSnapshotsTx removes the repo's "auto" snapshots and their child rows
-// using the provided transaction. Shared by DeleteAutoSnapshots and the atomic
-// RollAutoSnapshot (which deletes + inserts in one tx). The deletion order lives
-// in deleteSnapshotsTx, not here — see its comment for why the schema carries no
-// ON DELETE CASCADE.
+// using the provided transaction. The deletion order lives in deleteSnapshotsTx,
+// not here — see its comment for why the schema carries no ON DELETE CASCADE.
 func deleteAutoSnapshotsTx(tx *sql.Tx, repoID int64) error {
 	if err := deleteSnapshotsTx(tx, `s.repo_id = ? AND s.label = 'auto'`, repoID); err != nil {
 		return fmt.Errorf("delete auto snapshots for repo %d: %w", repoID, err)

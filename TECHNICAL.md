@@ -688,8 +688,9 @@ Schema history (`internal/snapshot/db.go`, `SchemaVersion = len(migrations)`):
 **Retention.** `runecho-ir repo prune` keeps the newest `--keep` (default 12)
 `reindex` snapshots per repo and deletes the rest through `deleteSnapshotsTx`,
 the single child-first delete path (issue #13 — never add a second one). Only
-`reindex` is a candidate: `auto` is already capped at one row per repo by
-`RollAutoSnapshot`, and `session-start` / `probe` / manual labels are the
+`reindex` is a candidate: `auto` is already capped at one snapshot per repo by
+`RollAutoSnapshot` (each roll gets a new id but rewrites only the files that
+differ, #580), and `session-start` / `probe` / manual labels are the
 reference points `diff --since=<label>` and `truth-trail` resolve against, so
 they are exempt. The default is `snapshot.DefaultChurnWindow` (10) + 2: the
 depth `churn` and truth-trail's churn section read by default, plus headroom. At

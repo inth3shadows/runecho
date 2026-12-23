@@ -741,8 +741,8 @@ func refreshIRForFile(filePath string) (outcome string) {
 			return
 		}
 		step("roll")
-		// Roll the single "auto" snapshot: delete the prior one and write the fresh
-		// one in ONE transaction, so concurrent PostToolUse hooks can't leave two.
+		// Roll the single "auto" snapshot: replace the prior one, rewriting only the
+		// files that differ, in ONE transaction, so concurrent PostToolUse hooks can't leave two.
 		if _, err := db.RollAutoSnapshot(repo.ID, "", srcRoot, updated); err != nil {
 			outcome = "snapshot-roll-fail"
 			return

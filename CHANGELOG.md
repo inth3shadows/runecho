@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.5] — 2026-12-23
+
+### Changed
+- fix(guard): accept TypeScript and browser platform globals (#583)
+
 ## [0.91.4] — 2026-12-03
 
 ### Changed

@@ -118,23 +118,37 @@ func TestInstallIgnoresStrayGitDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install.sh: %v\n%s", err, out)
 	}
-	for _, name := range []string{"runecho-ir", "runecho-mcp", "runecho-guard"} {
-		if _, err := exec.LookPath(filepath.Join(bin, name)); err != nil {
-			t.Errorf("not built: %v", err)
+	if got, want := dirNames(t, bin), "runecho-guard runecho-ir runecho-mcp"; got != want {
+		t.Errorf("installed %q, want %q", got, want)
+	}
+	if _, err := exec.LookPath(filepath.Join(bin, "runecho-ir")); err != nil {
+		t.Errorf("not executable: %v", err)
+	}
+}
+
+// The three share one store, so a failed build must not leave new ones next to
+// old ones. freshen compares only runecho-ir's version, and would not retry.
+func TestInstallFailureReplacesNothing(t *testing.T) {
+	for _, broken := range []string{"runecho-ir", "runecho-mcp", "runecho-guard"} {
+		bin, out, err := runInstallSh(t, map[string]string{broken: "var x int = nope\n"})
+		if err == nil || !strings.Contains(out, "undefined: nope") {
+			t.Fatalf("want a compile error in %s, got err=%v:\n%s", broken, err, out)
+		}
+		if got := dirNames(t, bin); got != "" {
+			t.Errorf("%s failed to build, but the bin folder has %q", broken, got)
 		}
 	}
 }
 
-// freshen compares only runecho-ir's version with origin's, so runecho-ir must
-// not be replaced when another binary fails to build, or nothing would retry.
-func TestInstallFailureLeavesRunechoIR(t *testing.T) {
-	for _, broken := range []string{"runecho-mcp", "runecho-guard"} {
-		bin, out, err := runInstallSh(t, map[string]string{broken: "var x int = nope\n"})
-		if err == nil {
-			t.Fatalf("install.sh passed with a broken %s:\n%s", broken, out)
-		}
-		if _, err := os.Stat(filepath.Join(bin, "runecho-ir")); err == nil {
-			t.Errorf("runecho-ir was replaced although %s failed to build", broken)
-		}
+func dirNames(t *testing.T, dir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
+	names := []string{}
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
 }

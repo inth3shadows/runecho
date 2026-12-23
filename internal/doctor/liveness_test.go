@@ -108,16 +108,21 @@ func TestClassifyFreshenLog_NotUpdatedIsWarn(t *testing.T) {
 	if r.Remedy == "" || r.Remedy == freshenRemedy {
 		t.Errorf("remedy %q should not say the job is not running", r.Remedy)
 	}
-	// A build error comes at the end of a long message.
-	long := strings.Repeat("go: downloading x | ", 30)
-	r = classify(strings.Replace(failed, "exit status 1\n", long+"undefined: nope\n", 1), false, nil)
-	if !strings.Contains(r.Detail, "v0.91.7 FAILED") || !strings.Contains(r.Detail, "undefined: nope") || len(r.Detail) > 300 {
+	// A long message keeps both ends: what failed, and a build's error.
+	long := "installed v0.91.4 is behind v0.91.7, but no go toolchain was found" + strings.Repeat(" | x", 100) + "undefined: nope\n"
+	r = classify("2026-11-06T13:32:00Z freshen: "+FreshenNotUpdated+long, false, nil)
+	if !strings.Contains(r.Detail, "no go toolchain was found") || !strings.Contains(r.Detail, "undefined: nope") || len(r.Detail) > 300 {
 		t.Errorf("detail %q should be short and keep both ends", r.Detail)
 	}
 	// Only the newest run counts.
 	r = classify(failed+"2026-11-06T13:40:00Z freshen: installed v0.91.7 is up to date\n", false, nil)
 	if r.Status != OK {
 		t.Errorf("status = %q after a later good run, want ok", r.Status)
+	}
+	// A long message of a good run is cut at 160 from the start, as before.
+	r = classify("2026-11-06T13:32:00Z freshen: "+strings.Repeat("a", 160)+"END\n", false, nil)
+	if !strings.Contains(r.Detail, strings.Repeat("a", 160)+"… (") {
+		t.Errorf("detail %q should keep the first 160 characters", r.Detail)
 	}
 }
 

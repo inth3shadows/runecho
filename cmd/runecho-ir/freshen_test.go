@@ -492,8 +492,8 @@ func TestFreshen_OptOutFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("RUNECHO_HOME"), noAutoInstallFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out := freshenOut(t, clone); !strings.Contains(out, noAutoInstallFile) {
-		t.Errorf("want the opt-out file named:\n%s", out)
+	if out := freshenOut(t, clone); !strings.Contains(out, noAutoInstallFile) || markedNotUpdated(out) {
+		t.Errorf("want the opt-out file named, unmarked:\n%s", out)
 	}
 }
 
@@ -510,7 +510,7 @@ func TestFreshen_BusyLockSkips(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no flock")
 	}
-	if out := freshenOut(t, clone); !strings.Contains(out, "still running") {
+	if out := freshenOut(t, clone); !strings.Contains(out, "still running") || markedNotUpdated(out) {
 		t.Errorf("want a 'still running' skip:\n%s", out)
 	}
 }

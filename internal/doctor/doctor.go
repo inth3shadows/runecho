@@ -480,12 +480,10 @@ func classifyFreshenLog(path string, tail []byte, truncated bool, readErr error,
 		age = 0
 	}
 	failed := strings.HasPrefix(msg, FreshenNotUpdated)
-	if r := []rune(msg); len(r) > 160 {
-		if failed { // the error is at the end of install.sh's output
-			msg = string(r[:60]) + " … " + string(r[len(r)-100:])
-		} else {
-			msg = string(r[:160]) + "…"
-		}
+	if r := []rune(msg); failed && len(r) > 200 {
+		msg = string(r[:100]) + " … " + string(r[len(r)-100:]) // a build's error comes last
+	} else if !failed && len(r) > 160 {
+		msg = string(r[:160]) + "…"
 	}
 	detail := fmt.Sprintf("last ran %s ago: %s (%s)", roughAge(age), msg, path)
 	if failed {

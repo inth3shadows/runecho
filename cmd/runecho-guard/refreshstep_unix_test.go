@@ -180,7 +180,7 @@ func TestRefreshSteps_InOrder(t *testing.T) {
 
 	for _, tc := range []struct{ file, outcome, steps string }{
 		{file, "bootstrapped", "resolve lock-wait load parse save roll+ir close+ir"},
-		{file, "unchanged", "resolve+ir lock-wait+ir load+ir parse+ir roll+ir close+ir"},
+		{file, "unchanged", "resolve+ir lock-wait+ir load+ir parse+ir close+ir"},
 		{filepath.Join(t.TempDir(), "b.go"), "no-repo", "resolve+ir close+ir"},
 	} {
 		got = nil

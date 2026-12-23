@@ -724,21 +724,6 @@ func (g *Generator) UpdateFile(existing *IR, rootPath, filePath string) (*IR, bo
 	return updated, updated.RootHash != existing.RootHash, nil
 }
 
-// HasFile reports whether filePath, inside rootPath, is in the index. Like
-// UpdateFile it tries the path as named first, then with its directory's
-// symlinks resolved.
-func (ir *IR) HasFile(rootPath, filePath string) bool {
-	root := resolvedOrSame(rootPath)
-	for _, p := range []string{filePath, resolvedOrSameLeaf(filePath)} {
-		if rel, err := filepath.Rel(root, p); err == nil {
-			if _, ok := ir.Files[normalizePath(rel)]; ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // pathCrossesSymlink reports whether absFile, or any directory component strictly
 // between absRoot and absFile, is a symlink. It mirrors walkSourceFiles, which skips
 // symlinked files (return nil) and symlinked directories (SkipDir), so the per-edit

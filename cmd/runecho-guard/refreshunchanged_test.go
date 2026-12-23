@@ -7,13 +7,12 @@ import (
 	"testing"
 
 	"github.com/inth3shadows/runecho/internal/gitutil"
-	"github.com/inth3shadows/runecho/internal/ir"
 	"github.com/inth3shadows/runecho/internal/snapshot"
 )
 
-// repairRepo enrolls a committed repo holding Existing, indexes it, and adds a
+// twoWorktrees enrolls a committed repo holding Existing, indexes it, and adds a
 // linked worktree. Both roots are symlink-free.
-func repairRepo(t *testing.T) (wt1, wt2 string) {
+func twoWorktrees(t *testing.T) (wt1, wt2 string) {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -52,45 +51,12 @@ func asksAbout(t *testing.T, dir, name string) bool {
 	return d.Hook.PermissionDec == "ask"
 }
 
-// TestResaveRepairsMissedRoll: a refresh cut off between saving ir.json and
-// writing the store left the store behind for good, because re-saving the file
-// found ir.json up to date and stopped there (#580).
-func TestResaveRepairsMissedRoll(t *testing.T) {
-	wt1, _ := repairRepo(t)
-	file, irPath := filepath.Join(wt1, "a.go"), filepath.Join(wt1, ".ai", "ir.json")
-	e6Write(t, file, "package x\n\nfunc Existing() {}\n\nfunc Added() {}\n")
-
-	// The cut-off refresh: ir.json saved, store not written.
-	existing, err := ir.Load(irPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	updated, changed, err := ir.NewGenerator(ir.GeneratorConfig{}).UpdateFile(existing, wt1, file)
-	if err != nil || !changed {
-		t.Fatalf("UpdateFile = changed %v, %v", changed, err)
-	}
-	if err := updated.Save(irPath); err != nil {
-		t.Fatal(err)
-	}
-	if !asksAbout(t, wt1, "Added") {
-		t.Fatal("precondition: the store should not know Added yet")
-	}
-
-	if got := refreshIRForFile(file); got != "repaired" {
-		t.Errorf("re-save outcome = %q, want repaired", got)
-	}
-	if asksAbout(t, wt1, "Added") {
-		t.Error("Added is still flagged after the file was re-saved")
-	}
-	if got := refreshIRForFile(file); got != "unchanged" {
-		t.Errorf("second re-save outcome = %q, want unchanged", got)
-	}
-}
-
-// TestDocsEditLeavesSiblingRowAlone: every worktree shares one store row, so an
-// edit to a file that isn't indexed must not make its worktree's row the newest.
-func TestDocsEditLeavesSiblingRowAlone(t *testing.T) {
-	wt1, wt2 := repairRepo(t)
+// TestUnchangedEditLeavesStoreAlone: every worktree shares one auto snapshot, so
+// an edit that changes nothing in the index, in a worktree whose index is older,
+// must not replace it. Rolling there would "repair" a cut-off refresh, but also
+// drops names the newer snapshot knows (#580, review of #585).
+func TestUnchangedEditLeavesStoreAlone(t *testing.T) {
+	wt1, wt2 := twoWorktrees(t)
 	b := filepath.Join(wt2, "b.go")
 	e6Write(t, b, "package x\n\nfunc OnlyInSecond() {}\n")
 	refreshIRForFile(b)
@@ -98,13 +64,14 @@ func TestDocsEditLeavesSiblingRowAlone(t *testing.T) {
 		t.Fatal("precondition: OnlyInSecond should be known after its own edit")
 	}
 
-	readme := filepath.Join(wt1, "README.md")
-	e6Write(t, readme, "more docs\n")
-	if got := refreshIRForFile(readme); got != "unchanged" {
-		t.Errorf("docs edit outcome = %q, want unchanged", got)
-	}
-	if asksAbout(t, wt2, "OnlyInSecond") {
-		t.Error("a docs edit in one worktree made a sibling's own function unknown")
+	e6Write(t, filepath.Join(wt1, "README.md"), "more docs\n")
+	for _, name := range []string{"README.md", "a.go"} {
+		if got := refreshIRForFile(filepath.Join(wt1, name)); got != "unchanged" {
+			t.Errorf("%s: outcome = %q, want unchanged", name, got)
+		}
+		if asksAbout(t, wt2, "OnlyInSecond") {
+			t.Errorf("%s: an edit that changed nothing made a sibling's function unknown", name)
+		}
 	}
 }
 

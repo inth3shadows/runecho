@@ -1505,7 +1505,7 @@ func appendTypeRefs(refs []Ref, seen map[string]struct{}, scan string, lineNo in
 			continue
 		}
 		seen[name] = struct{}{}
-		refs = append(refs, Ref{Name: name, LineNo: lineNo})
+		refs = append(refs, Ref{Name: name, LineNo: lineNo, InType: true})
 	}
 	return refs
 }
@@ -1514,6 +1514,8 @@ func appendTypeRefs(refs []Ref, seen map[string]struct{}, scan string, lineNo in
 type Ref struct {
 	Name   string
 	LineNo int
+	// InType is set when the first use found was a TypeScript type annotation.
+	InType bool
 }
 
 // ExtractRefs extracts bare function call targets from the added lines for the

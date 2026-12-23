@@ -1505,7 +1505,7 @@ func appendTypeRefs(refs []Ref, seen map[string]struct{}, scan string, lineNo in
 			continue
 		}
 		seen[name] = struct{}{}
-		refs = append(refs, Ref{Name: name, LineNo: lineNo, InType: true})
+		refs = append(refs, Ref{Name: name, LineNo: lineNo})
 	}
 	return refs
 }
@@ -1788,14 +1788,7 @@ func extractRefs(lang Lang, lines []AddedLine, openSeed func(lineNo int) string,
 				continue
 			}
 			if _, dup := seen[name]; dup {
-				if _, ok := inType[name]; ok { // an annotation came first; this is a call
-					delete(inType, name)
-					for i := range refs {
-						if refs[i].Name == name {
-							refs[i].InType = false
-						}
-					}
-				}
+				delete(inType, name) // an annotation came first; this is a call
 				continue
 			}
 			seen[name] = struct{}{}
@@ -1828,6 +1821,11 @@ func extractRefs(lang Lang, lines []AddedLine, openSeed func(lineNo int) string,
 					inType[r.Name] = struct{}{}
 				}
 			}
+		}
+	}
+	if len(inType) > 0 {
+		for i := range refs {
+			_, refs[i].InType = inType[refs[i].Name]
 		}
 	}
 	return refs

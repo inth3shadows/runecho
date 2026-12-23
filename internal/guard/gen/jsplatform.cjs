@@ -24,11 +24,20 @@ if (ts.version !== TS || nodeTypes !== NODE_TYPES) {
 // browser's.
 const GENERIC = new Set(['toString', 'moveBy', 'moveTo', 'resizeBy', 'resizeTo',
   'scrollBy', 'scrollTo', 'captureEvents', 'releaseEvents', 'reportError',
-  'dispatchEvent', 'postMessage', 'getSelection']);
+  'dispatchEvent', 'postMessage', 'getSelection',
+  // Classes with the same problem: a project may well have its own.
+  'AbstractRange', 'CacheStorage', 'CharacterData', 'CookieStore', 'CookieStoreManager',
+  'DocumentType', 'EventCounts', 'FileList', 'FileSystem', 'FragmentDirective',
+  'HighlightRegistry', 'ImageTrack', 'LockManager', 'MediaError', 'MediaList',
+  'MediaMetadata', 'MediaSession', 'MimeType', 'MimeTypeArray', 'NavigationActivation',
+  'NodeFilter', 'NodeIterator', 'NodeList', 'PaymentAddress', 'PaymentRequest',
+  'PaymentResponse', 'PermissionStatus', 'PluginArray', 'PushManager', 'PushSubscription',
+  'ReportBody', 'SourceBuffer', 'StorageManager', 'StyleSheet', 'TextTrack', 'TrackEvent',
+  'UserActivation', 'ValidityState', 'WakeLock']);
 
-// One-word names (Comment, Plugin, Node, Transformer) are the same risk for
-// classes. One that exists at run time is accepted as a type only; one that is
-// only a type is left out. The language's own (Map, Infinity) are not affected.
+// So do one-word names (Comment, Plugin, Node, Transformer). They are left out
+// even as types, because `{ plugin: Plugin }` looks like an annotation. The
+// language's own (Map, Infinity) are kept.
 const ONE_WORD = /^[A-Z][a-z0-9]*$/;
 
 const probe = path.join(process.cwd(), '__probe.ts');
@@ -48,9 +57,8 @@ for (const s of checker.getSymbolsInScope(at, F.Value | F.Type | F.Namespace)) {
   const n = s.name;
   const language = (s.declarations || []).every(d => /^lib\.es/.test(path.basename(d.getSourceFile().fileName)));
   if (/^[A-Z][\w$]*$/.test(n)) {
-    const oneWord = !language && ONE_WORD.test(n);
-    if (s.flags & F.Value) (oneWord ? types : values).add(n);
-    else if (!oneWord) types.add(n);
+    if (!language && (ONE_WORD.test(n) || GENERIC.has(n))) continue;
+    (s.flags & F.Value ? values : types).add(n);
   } else if (/^[a-z][\w$]*$/.test(n) && s.flags & F.Value) {
     if (checker.getTypeOfSymbolAtLocation(s, at).getCallSignatures().length === 0) continue;
     if (language || (/[A-Z]/.test(n) && !GENERIC.has(n))) values.add(n);
@@ -83,7 +91,6 @@ const jsPlatformGeneratorSum = "${genSum}"
 // jsPlatformValueNames exist at run time: constructors, constants, functions.
 const jsPlatformValueNames = \`${v}\`
 
-// jsPlatformTypeNames are accepted in type annotations only: types, namespaces,
-// and classes whose one-word name a project may well use itself.
+// jsPlatformTypeNames are types or namespaces only, accepted in annotations.
 const jsPlatformTypeNames = \`${t}\`
 `);

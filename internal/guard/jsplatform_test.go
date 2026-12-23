@@ -28,7 +28,6 @@ func TestRun_JSPlatformGlobals_NotFlagged(t *testing.T) {
 		"let s: AbortSignal",
 		"let q: NaN",
 		"let i: CanvasImageSource", // a type alias, no run-time value
-		"let n: Node",              // one word: accepted as a type only
 		"setImmediate(() => {})",
 		"requestAnimationFrame(() => {})",
 		"const o = new PerformanceObserver(() => {})",
@@ -59,6 +58,10 @@ func TestRun_JSPlatformGlobals_StillFlagged(t *testing.T) {
 		"Report":                 "new Report()",
 		"Transformer":            "const cfg = { transformer: Transformer<'x'>(a) }",
 		"Algorithm":              "const x = ok ? value : Algorithm",
+		"Node":                   "const o = { root: Node }",
+		"Highlight":              "const x = ok ? value : Highlight",
+		"StorageManager":         "new StorageManager()",
+		"PaymentRequest":         "const o = { req: PaymentRequest }",
 	} {
 		if got := runTS(src); !slices.Contains(got, name) {
 			t.Errorf("%s: want %s flagged, got %v", src, name, got)

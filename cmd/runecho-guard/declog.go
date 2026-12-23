@@ -238,6 +238,31 @@ type decisionRecord struct {
 	// payload (#543), so its default denies can be told apart from a chosen
 	// RUNECHO_GUARD_POSTURE=deny. Absent for Claude Code and pre-commit.
 	Host string `json:"host,omitempty"`
+	// Step is where refreshIRForFile was when an outcome-mode run hit
+	// guardTimeout (#580): "resolve", "lock-wait", "load", "parse", "save",
+	// "roll" or "close". File is set with it. Both are absent when the hook stalled before
+	// the refresh began, on every other record, and on records from an older
+	// guard. A PreToolUse timeout never carries either: contractAskStillStands
+	// reads a file-less one as "an unknown edit may have answered this ask".
+	Step string `json:"step,omitempty"`
+}
+
+// refreshPoint is the file being refreshed and the step the refresh is in.
+type refreshPoint struct{ file, step string }
+
+// refreshAt is kept outside refreshIRForFile because a timeout abandons that
+// call: deferOnPanic logs from the parent goroutine while it may still be
+// running, hence atomic. Nil when no refresh has started.
+var refreshAt atomic.Pointer[refreshPoint]
+
+// refreshStepHook, when set, is called at each step. Nil outside tests.
+var refreshStepHook func(step string)
+
+func setRefreshStep(file, step string) {
+	refreshAt.Store(&refreshPoint{file: file, step: step})
+	if refreshStepHook != nil {
+		refreshStepHook(step)
+	}
 }
 
 // decisionSession is the session tag logDecision stamps on records that do not

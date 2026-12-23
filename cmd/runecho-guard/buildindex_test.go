@@ -284,7 +284,12 @@ func TestBackgroundBuilds(t *testing.T) {
 	check(plain, true)
 	check(bare, true)
 	check(sub, false)
-	check(filepath.Join(repo, "removed", "folder"), false)
+	check(filepath.Join(repo, "removed"), false)
+	// A subfolder whose whole worktree was removed: nothing left to ask git about.
+	check(filepath.Join(plain, "removed-worktree", "pkg"), false)
+	file := filepath.Join(plain, "file")
+	e6Write(t, file, "x")
+	check(file, false)
 	check(filepath.Join(plain, "removed-worktree"), true)
 	check(filepath.Join(bare, "removed-worktree"), true)
 	if backgroundBuilds(&snapshot.Repo{Path: repo, FileCap: 10}) {

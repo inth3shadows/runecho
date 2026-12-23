@@ -165,7 +165,7 @@ is fully finished.
 ## Background index builds
 
 A full index of a large repo takes minutes and the edit hook has 4 seconds, so
-since #580 the hook never does one on Unix. When a worktree has no usable
+since #580 the hook leaves it to a background build, with the exceptions below. When a worktree has no usable
 `ir.json`, or its `HEAD` is not the one it was last built at, the PostToolUse hook
 starts `runecho-guard --build-index` in its own session and returns.
 
@@ -184,7 +184,9 @@ starts `runecho-guard --build-index` in its own session and returns.
   still the one it started in, and never re-creates it.
 - **Not used** for an enrolled subfolder, whose build would index the whole
   repository, for a repo enrolled with `--cap`, or on Windows, which has no file
-  lock here. Those still build in the hook.
+  lock here. Those still build in the hook. So does an enrollment whose folder is
+  gone, unless its parent folder exists and is not in a git working tree: a
+  removed worktree and a missing subfolder look the same otherwise.
 
 With `RUNECHO_DEBUG=1`, `e6` records in `decisions.jsonl` show `build-start`,
 `build-running`, `build-cooldown` and `build-start-fail` from the hook, and

@@ -31,16 +31,18 @@ func backgroundBuilds(repo *snapshot.Repo) bool {
 	}
 	// The enrolled folder may be gone: a removed worktree, whose siblings still
 	// use the enrollment, or a subfolder missing from the current branch. Its
-	// nearest existing parent tells them apart.
+	// parent tells them apart. With the parent gone as well, perhaps a subfolder
+	// of a removed worktree, nothing does.
 	root := repo.EffectiveSourceRoot()
-	dir, missing := root, false
-	for {
-		if _, err := os.Stat(dir); err == nil {
-			break
-		} else if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
-			return false
-		}
-		dir, missing = filepath.Dir(dir), true
+	dir := root
+	fi, err := os.Stat(dir)
+	missing := errors.Is(err, os.ErrNotExist)
+	if missing {
+		dir = filepath.Dir(root)
+		fi, err = os.Stat(dir)
+	}
+	if err != nil || !fi.IsDir() {
+		return false
 	}
 	top, err := gitutil.TopLevel(dir)
 	if err != nil {

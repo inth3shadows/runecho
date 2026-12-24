@@ -198,9 +198,13 @@ index is in, with the enrollment's file cap, and records a `reindex` snapshot.
 - The hourly `--all` and the git hooks' `reindex .` skip a root for 24 hours, or
   until the next release, once two of these longer builds in a row have failed.
   `--all` names the skipped repos on one line, and they do not change its exit code.
+  An unattended one that is killed counts as failed; stopping a typed one does not.
+  Any successful build of the root ends the pause. The count is per enrollment, in
+  `<hash>.pause.json` beside the state files. A failed reindex leaves the edit
+  hook's own state as it was.
 - `repo add` keeps the 30 seconds, and so does everything when
   `RUNECHO_GENERATE_TIMEOUT` is set (to that value) or on Windows.
-- `reindex --all --prune` deletes the state files of roots that no longer exist.
+- `reindex --all --prune` deletes both kinds of file for roots that no longer exist.
 
 With `RUNECHO_DEBUG=1`, `e6` records in `decisions.jsonl` show `build-start`,
 `build-running`, `build-cooldown` and `build-start-fail` from the hook, and

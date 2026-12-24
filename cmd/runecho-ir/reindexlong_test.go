@@ -156,6 +156,79 @@ func TestReindex_FailingRootWaitsADay(t *testing.T) {
 	}
 }
 
+// pauseRepo makes the longer build fail until unattended reindexes skip root.
+func pauseRepo(t *testing.T, home, root string) {
+	t.Helper()
+	failLongBuilds(root)
+	reindexCmd(t, home, "--all")
+	reindexCmd(t, home, "--all")
+	if _, _, errOut := reindexCmd(t, home, "--all"); !strings.Contains(errOut, "1 repo(s) skipped") {
+		t.Fatalf("not paused:\n%s", errOut)
+	}
+	indexbuild.OnPoint = nil
+}
+
+// A longer limit is how someone would fix a repo that keeps failing.
+func TestReindex_SetLimitEndsTheSkipping(t *testing.T) {
+	for _, arg := range []string{"--all", "."} {
+		t.Run(arg, func(t *testing.T) {
+			home, root, name := slowRepo(t)
+			pauseRepo(t, home, root)
+			t.Chdir(root)
+			t.Setenv(ir.TimeoutEnv, "10m")
+			code, out, errOut := reindexCmd(t, home, arg)
+			if code != ExitOK || !strings.Contains(out, name) || strings.Contains(errOut, "skipped") {
+				t.Errorf("exit %d, want it reindexed:\n%s%s", code, out, errOut)
+			}
+		})
+	}
+}
+
+// An edit holds the build lock for an instant each time it checks for a build.
+func TestReindex_SuccessEndsPauseWhileBuildLockIsHeld(t *testing.T) {
+	home, root, name := slowRepo(t)
+	pauseRepo(t, home, root)
+	locks, _ := filepath.Glob(filepath.Join(home, "index-builds", "*.lock"))
+	if len(locks) != 1 {
+		t.Fatalf("lock files: %v", locks)
+	}
+	unlock, ok := store.TryFileLock(locks[0])
+	if !ok {
+		t.Fatal("lock is held")
+	}
+	reindexLimit = ir.DefaultGenerateTimeout
+	code, _, errOut := reindexCmd(t, home, name)
+	unlock()
+	if code != ExitOK {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if _, _, errOut := reindexCmd(t, home, "--all"); strings.Contains(errOut, "skipped") {
+		t.Errorf("still paused after a good reindex:\n%s", errOut)
+	}
+}
+
+// Killed partway, the hourly job and the git hooks count as failed; Ctrl-C on a
+// typed reindex does not.
+func TestReindex_OnlyUnattendedCountsBeforeItEnds(t *testing.T) {
+	for arg, want := range map[string]int{"--all": 1, ".": 1, "dedup-fixture": 0} {
+		t.Run(arg, func(t *testing.T) {
+			home, root, _ := slowRepo(t)
+			t.Chdir(root)
+			got := -1
+			indexbuild.OnPoint = func(point string) {
+				if point == "round" {
+					m, _ := filepath.Glob(filepath.Join(home, "index-builds", "*.pause.json"))
+					got = len(m)
+				}
+			}
+			reindexCmd(t, home, arg)
+			if got != want {
+				t.Errorf("failures recorded during the build: %d, want %d", got, want)
+			}
+		})
+	}
+}
+
 // Someone is waiting for `repo add`, and a limit set by hand is meant.
 func TestReindex_ShortLimitStillFails(t *testing.T) {
 	home, _, name := slowRepo(t)
@@ -188,12 +261,15 @@ func TestReindexAll_PruneDropsStateOfRemovedRoots(t *testing.T) {
 	if code, _, errOut := reindexCmd(t, home, "--all"); code != ExitOK || states() != 4 {
 		t.Fatalf("exit %d, %d files, want a state and a lock for each root:\n%s", code, states(), errOut)
 	}
+	failLongBuilds(gone)
+	reindexCmd(t, home, "gone")
+	indexbuild.OnPoint = nil
 	if err := os.RemoveAll(gone); err != nil {
 		t.Fatal(err)
 	}
 	reindexCmd(t, home, "--all")
-	if n := states(); n != 4 {
-		t.Errorf("%d files after a plain --all, want 4", n)
+	if n := states(); n != 5 {
+		t.Errorf("%d files after a plain --all, want 5: the failure is recorded too", n)
 	}
 	reindexCmd(t, home, "--all", "--prune")
 	if n := states(); n != 2 {

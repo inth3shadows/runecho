@@ -492,51 +492,125 @@ func TestReindexKeepsFileCap(t *testing.T) {
 	}
 }
 
+// reindexOpts is an unattended reindex of the worktree.
+func (f *fixture) reindexOpts() Options {
+	return Options{StoreDir: f.home, Repo: "r", Root: f.root, Release: "v1", Unattended: true}
+}
+
+func (f *fixture) wantSkipped(o Options, want bool) {
+	f.t.Helper()
+	if got := SkipReindex(o); got != want {
+		f.t.Errorf("skipped = %v, want %v (%+v)", got, want, o)
+	}
+}
+
+// failReindex runs o with a first pass that cannot finish, and during it calls
+// meanwhile.
+func (f *fixture) failReindex(o Options, meanwhile func()) {
+	f.t.Helper()
+	old := firstPassLimit
+	defer func() { firstPassLimit, OnPoint = old, nil }()
+	firstPassLimit = time.Nanosecond
+	if meanwhile != nil {
+		onPoint("round", 1, meanwhile)
+	}
+	r, _ := Reindex(o)
+	f.want(r, Failed)
+}
+
 func TestSkipReindex(t *testing.T) {
 	f := newFixture(t)
-	skipped := func(want bool) {
-		t.Helper()
-		if got := SkipReindex(f.home, f.root, "v1"); got != want {
-			t.Errorf("skipped = %v, want %v (state: %+v)", got, want, f.state())
-		}
-	}
-	old := firstPassLimit
-	t.Cleanup(func() { firstPassLimit = old })
-	fail := func() {
-		t.Helper()
-		firstPassLimit = time.Nanosecond
-		f.want(f.reindex(), Failed)
-		firstPassLimit = old
-	}
+	o := f.reindexOpts()
 	back := func(d time.Duration) {
 		t.Helper()
-		s := f.state()
-		s.At, s.ReindexAt = s.At.Add(-d), s.ReindexAt.Add(-d)
-		if err := s.write(f.home); err != nil {
+		p, ok := readPause(o)
+		if !ok {
+			t.Fatal("no pause recorded")
+		}
+		p.At = p.At.Add(-d)
+		if err := p.write(o); err != nil {
 			t.Fatal(err)
 		}
 	}
-	skipped(false)
-	fail()
-	skipped(false)
-	fail()
-	skipped(true)
-	if SkipReindex(f.home, f.root, "v2") {
-		t.Error("a new release should try again")
-	}
+	f.wantSkipped(o, false)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, false)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, true)
+	newer := o
+	newer.Release = "v2"
+	f.wantSkipped(newer, false)
 	back(25 * time.Hour)
-	skipped(false)
-	fail()
-	skipped(true)
+	f.wantSkipped(o, false)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, true)
 
 	// The edit hook's build proves the root can be built.
-	back(2 * time.Hour)
-	skipped(true)
 	f.want(f.run(), Built)
-	skipped(false)
+	f.wantSkipped(o, false)
 
-	fail()
-	fail()
-	ReindexOK(f.home, f.root, "v1")
-	skipped(false)
+	f.failReindex(o, nil)
+	f.failReindex(o, nil)
+	ReindexOK(o)
+	f.wantSkipped(o, false)
+}
+
+// A process killed partway never says so. The hourly job must not repeat that
+// every hour, but Ctrl-C on a reindex someone typed is not a failure.
+func TestSkipReindex_Killed(t *testing.T) {
+	for _, unattended := range []bool{true, false} {
+		f := newFixture(t)
+		o := f.reindexOpts()
+		o.Unattended = unattended
+		f.failReindex(o, nil)
+		f.failReindex(o, func() { f.wantSkipped(o, unattended) })
+		f.wantSkipped(o, true)
+	}
+}
+
+func TestSkipReindex_SuccessDuringAFailingBuild(t *testing.T) {
+	f := newFixture(t)
+	o := f.reindexOpts()
+	f.failReindex(o, nil)
+	f.failReindex(o, func() { ReindexOK(o) })
+	f.wantSkipped(o, false)
+}
+
+func TestSkipReindex_EnrollmentsSharingARoot(t *testing.T) {
+	f := newFixture(t)
+	db, err := snapshot.Open(filepath.Join(f.home, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnrollRepo("capped", f.home, f.root, 1); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	o, capped := f.reindexOpts(), f.reindexOpts()
+	capped.Repo = "capped"
+	f.failReindex(o, nil)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, true)
+	f.wantSkipped(capped, false)
+	ReindexOK(capped)
+	f.wantSkipped(o, true)
+}
+
+// The edit hook decides from its own record, which a failed reindex, having
+// changed nothing, must leave alone.
+func TestReindexFailureLeavesTheHookAlone(t *testing.T) {
+	f := newFixture(t)
+	f.want(f.run(), Built)
+	before := f.state()
+	f.failReindex(f.reindexOpts(), func() {
+		if got := f.state(); got != before {
+			t.Errorf("during the build: state %+v, want %+v", got, before)
+		}
+	})
+	if got := f.state(); got != before {
+		t.Errorf("state %+v, want %+v", got, before)
+	}
+	if d := f.check(true); d != Current {
+		t.Errorf("the next edit finds %q, want %q", d, Current)
+	}
 }

@@ -45,6 +45,8 @@ type Options struct {
 	Root     string
 	Release  string
 	Limit    time.Duration // replaces both passes' limits; 0 keeps them
+
+	Unattended bool // for Reindex: no one is there to stop it on purpose
 }
 
 // OnPoint, when set, is called at named points of a build. Nil outside tests.
@@ -77,7 +79,8 @@ func Run(o Options) Result {
 
 // Reindex is Run for `repo reindex`, on the enrolled root itself. It builds even
 // when the index is current or a build failed recently, keeps the enrollment's
-// file cap, and records a reindex snapshot. The string says why it failed.
+// file cap, and records a reindex snapshot. The string says why it failed. Only
+// success is recorded for the edit hook; failures count towards SkipReindex.
 func Reindex(o Options) (Result, string) { return run(o, true) }
 
 func run(o Options, reindex bool) (Result, string) {
@@ -105,7 +108,10 @@ func run(o Options, reindex bool) (Result, string) {
 	head, _ := gitutil.Head(o.Root)
 	base, usable := load(o.Root)
 	b.st = readState(o.StoreDir, o.Root, b.identity, o.Release)
-	if !reindex && b.st.decide(head, usable, time.Now()) != Start {
+	if reindex {
+		return b.runReindex(base)
+	}
+	if b.st.decide(head, usable, time.Now()) != Start {
 		return NotDue, ""
 	}
 	// Written first, so a build that is killed counts as a failure. Without it
@@ -114,10 +120,6 @@ func run(o Options, reindex bool) (Result, string) {
 	b.st.Built = false
 	b.st.Result, b.st.Detail, b.st.At = resultRunning, "", time.Now()
 	b.st.Failures++
-	if reindex {
-		b.st.ReindexFailures++
-		b.st.ReindexAt = b.st.At
-	}
 	if err := b.st.write(o.StoreDir); err != nil {
 		return Failed, err.Error()
 	}
@@ -133,6 +135,21 @@ func run(o Options, reindex bool) (Result, string) {
 			b.st.Result = resultTooBig
 		}
 		_ = b.st.write(o.StoreDir)
+	}
+	return result, detail
+}
+
+func (b *builder) runReindex(base *ir.IR) (Result, string) {
+	// Counted first when unattended, so that one that is killed counts too.
+	if b.Unattended {
+		addFailure(b.Options, b.identity)
+	}
+	result, detail := b.build(base)
+	if result == Failed || result == TooBig {
+		// None recorded: another reindex succeeded meanwhile.
+		if _, counted := readPause(b.Options); !b.Unattended || !counted {
+			addFailure(b.Options, b.identity)
+		}
 	}
 	return result, detail
 }
@@ -263,8 +280,8 @@ func (b *builder) finish(x *ir.IR) (next *ir.IR, result Result, detail string) {
 		at("stored")
 		b.st.Built, b.st.Head = true, head
 		b.st.Result, b.st.Detail, b.st.Failures, b.st.At = resultOK, "", 0, time.Now()
-		b.st.ReindexFailures = 0
 		_ = b.st.write(b.StoreDir)
+		ReindexOK(b.Options)
 	})
 	return next, result, detail
 }

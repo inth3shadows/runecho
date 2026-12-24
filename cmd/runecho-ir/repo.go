@@ -442,11 +442,11 @@ func doReindex(db *snapshot.DB, repo *snapshot.Repo, mode reindexMode) int {
 				repo.Name, id, len(irData.Files), short, coverageSuffix(stats))
 		}
 		if dir, err := runechoDir(); err == nil {
-			indexbuild.ReindexOK(dir, srcRoot, version.Version)
+			indexbuild.ReindexOK(buildOptions(dir, repo))
 		}
 	})
 	if tooSlow {
-		return longReindex(repo, srcRoot, mode)
+		return longReindex(repo, mode)
 	}
 	return exitCode
 }
@@ -468,7 +468,7 @@ var reindexLimit = ir.DefaultGenerateTimeout
 // longReindex finishes a reindex that ran out of time under the refresh lock
 // with the build the edit hook uses (#580). It has minutes, and edits do not wait
 // for the slow part.
-func longReindex(repo *snapshot.Repo, root string, mode reindexMode) int {
+func longReindex(repo *snapshot.Repo, mode reindexMode) int {
 	dir, err := runechoDir()
 	if err != nil {
 		return printErr(err)
@@ -476,7 +476,9 @@ func longReindex(repo *snapshot.Repo, root string, mode reindexMode) int {
 	if mode == reindexNamed {
 		fmt.Printf("Indexing %s takes longer than %s; continuing without holding up edits...\n", repo.Name, reindexLimit)
 	}
-	result, detail := indexbuild.Reindex(indexbuild.Options{StoreDir: dir, Repo: repo.Name, Root: root, Release: version.Version})
+	opts := buildOptions(dir, repo)
+	opts.Unattended = mode == reindexUnattended
+	result, detail := indexbuild.Reindex(opts)
 	switch result {
 	case indexbuild.Built:
 		fmt.Printf("Reindexed %s: finished by the longer build\n", repo.Name)
@@ -488,16 +490,24 @@ func longReindex(repo *snapshot.Repo, root string, mode reindexMode) int {
 		}
 		return ExitError
 	case indexbuild.RootGone:
-		return printErr(fmt.Errorf("source root of %s went away during the build: %q", repo.Name, root))
+		return printErr(fmt.Errorf("source root of %s went away during the build: %q", repo.Name, opts.Root))
 	}
 	return printErr(fmt.Errorf("reindex %s: %s: %s", repo.Name, result, detail))
 }
 
+func buildOptions(storeDir string, repo *snapshot.Repo) indexbuild.Options {
+	return indexbuild.Options{StoreDir: storeDir, Repo: repo.Name, Root: repo.EffectiveSourceRoot(), Release: version.Version}
+}
+
 // pausedReindex reports whether repo's unattended reindexes are paused because
-// the longer build keeps failing too.
+// the longer build keeps failing too. A limit set by hand replaces that build,
+// so its failures say nothing.
 func pausedReindex(repo *snapshot.Repo) bool {
+	if limit, _ := ir.ParseTimeout(os.Getenv(ir.TimeoutEnv)); limit != 0 {
+		return false
+	}
 	dir, err := runechoDir()
-	return err == nil && indexbuild.SkipReindex(dir, repo.EffectiveSourceRoot(), version.Version)
+	return err == nil && indexbuild.SkipReindex(buildOptions(dir, repo))
 }
 
 func pausedSummary(names []string) string {

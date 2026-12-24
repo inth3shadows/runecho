@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.10] — 2026-12-24
+
+### Changed
+- feat(repo): let a reindex of a large repo finish (#588)
+
 ## [0.91.9] — 2026-12-24
 
 ### Changed

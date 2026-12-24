@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestGitignoreCoversCmdBuildOutputs pins that `go build .` inside any
@@ -77,6 +78,22 @@ func hasMainPackage(t *testing.T, dir string) bool {
 // returns the folder the binaries went to.
 func runInstallSh(t *testing.T, sources map[string]string) (bin, out string, err error) {
 	t.Helper()
+	tree, bin := installTree(t, sources)
+	out, err = installFrom(tree, bin)
+	return bin, out, err
+}
+
+func installFrom(tree, bin string, env ...string) (string, error) {
+	cmd := exec.Command("bash", filepath.Join(tree, "install.sh"))
+	cmd.Dir = tree
+	cmd.Env = append(os.Environ(), "RUNECHO_BIN_DIR="+bin, "RUNECHO_VERSION=v0.0.1", "GOFLAGS=")
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func installTree(t *testing.T, sources map[string]string) (tree, bin string) {
+	t.Helper()
 	for _, tool := range []string{"bash", "go", "git"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skip(tool + " not available")
@@ -87,7 +104,7 @@ func runInstallSh(t *testing.T, sources map[string]string) (bin, out string, err
 		t.Fatal(err)
 	}
 	base := t.TempDir()
-	tree, bin := filepath.Join(base, "build"), filepath.Join(base, "bin")
+	tree, bin = filepath.Join(base, "build"), filepath.Join(base, "bin")
 	files := map[string]string{"install.sh": string(script), "go.mod": "module github.com/inth3shadows/runecho\n\ngo 1.26\n"}
 	for _, name := range []string{"runecho-ir", "runecho-mcp", "runecho-guard"} {
 		files["cmd/"+name+"/main.go"] = "package main\n\nfunc main() {}\n" + sources[name]
@@ -104,11 +121,7 @@ func runInstallSh(t *testing.T, sources map[string]string) (bin, out string, err
 	if err := os.Mkdir(filepath.Join(base, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bash", filepath.Join(tree, "install.sh"))
-	cmd.Dir = tree
-	cmd.Env = append(os.Environ(), "RUNECHO_BIN_DIR="+bin, "RUNECHO_VERSION=v0.0.1", "GOFLAGS=")
-	b, err := cmd.CombinedOutput()
-	return bin, string(b), err
+	return tree, bin
 }
 
 // freshen builds in a temp dir, and an empty .git folder above it made every
@@ -137,6 +150,87 @@ func TestInstallFailureReplacesNothing(t *testing.T) {
 		if got := dirNames(t, bin); got != "" {
 			t.Errorf("%s failed to build, but the bin folder has %q", broken, got)
 		}
+	}
+}
+
+// freshen retries until runecho-ir is new, so it must be moved last.
+func TestInstallMovesRunechoIRLast(t *testing.T) {
+	tree, bin := installTree(t, nil)
+	tools := t.TempDir()
+	fake := "#!/bin/sh\nfor last; do :; done\ncase $last in */runecho-guard) exit 1;; esac\nPATH=${PATH#*:} exec mv \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(tools, "mv"), []byte(fake), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := installFrom(tree, bin, "PATH="+tools+":"+os.Getenv("PATH")); err == nil {
+		t.Fatalf("install.sh passed although a move failed:\n%s", out)
+	}
+	if got := dirNames(t, bin); got != "runecho-mcp" {
+		t.Errorf("bin folder has %q, want only runecho-mcp", got)
+	}
+}
+
+// A hand-run install can overlap the hourly one.
+func TestInstallTwiceAtOnce(t *testing.T) {
+	tree, bin := installTree(t, nil)
+	type result struct {
+		out string
+		err error
+	}
+	results := make(chan result)
+	const runs = 3
+	for i := 0; i < runs; i++ {
+		go func() {
+			time.Sleep(time.Duration(i) * 150 * time.Millisecond)
+			out, err := installFrom(tree, bin)
+			results <- result{out, err}
+		}()
+	}
+	for i := 0; i < runs; i++ {
+		if r := <-results; r.err != nil {
+			t.Errorf("an overlapping install failed: %v\n%s", r.err, r.out)
+		}
+	}
+	if got, want := dirNames(t, bin), "runecho-guard runecho-ir runecho-mcp"; got != want {
+		t.Errorf("installed %q, want %q", got, want)
+	}
+}
+
+// Windows refuses to replace a running .exe but lets it be renamed.
+func TestInstallMovesOldExeAside(t *testing.T) {
+	tree, bin := installTree(t, nil)
+	for i := 0; i < 3; i++ {
+		if out, err := installFrom(tree, bin, `WINDIR=C:\Windows`); err != nil {
+			t.Fatalf("install %d: %v\n%s", i, err, out)
+		}
+	}
+	want := "runecho-guard.exe runecho-guard.exe~ runecho-ir.exe runecho-ir.exe~ runecho-mcp.exe runecho-mcp.exe~"
+	if got := dirNames(t, bin); got != want {
+		t.Errorf("installed %q, want %q", got, want)
+	}
+}
+
+// A killed install leaves its temporary folder; a later one removes it, but not
+// that of an install still running.
+func TestInstallRemovesOldLeftovers(t *testing.T) {
+	tree, bin := installTree(t, nil)
+	old, recent := filepath.Join(bin, ".runecho-new.old111"), filepath.Join(bin, ".runecho-new.recent")
+	for _, dir := range []string{old, recent} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "runecho-ir"), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	then := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, then, then); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := installFrom(tree, bin); err != nil {
+		t.Fatalf("install.sh: %v\n%s", err, out)
+	}
+	if got, want := dirNames(t, bin), ".runecho-new.recent runecho-guard runecho-ir runecho-mcp"; got != want {
+		t.Errorf("bin folder has %q, want %q", got, want)
 	}
 }
 

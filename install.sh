@@ -164,21 +164,26 @@ GRAMMAR_TAGS="grammar_subset grammar_subset_python grammar_subset_javascript gra
 RUNECHO_VERSION="${RUNECHO_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 VERSION_LDFLAGS="-X github.com/inth3shadows/runecho/internal/version.Version=$RUNECHO_VERSION"
 
-# Built beside the target and moved into place once all three have built. They
-# share one store, so new ones must not run next to old ones after a failure.
+# Built in a folder of this run's own beside the target, and moved into place once
+# all three have built. They share one store, so new ones must not run next to old
+# ones after a failure. A killed install leaves its folder for a later one to remove.
 # -buildvcs=false: freshen builds in a temp dir, and a stray .git above it would
 # otherwise fail the build. Nothing reads that stamp; the version is set above.
 CMDS="runecho-mcp runecho-guard runecho-ir"
-drop_unmoved() { for cmd in $CMDS; do rm -f "$BIN_DIR/.$cmd.new$EXE"; done; }
-trap drop_unmoved EXIT
-drop_unmoved
+find "$BIN_DIR/" -maxdepth 1 -name '.runecho-new.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+NEW_DIR="$(mktemp -d "$BIN_DIR/.runecho-new.XXXXXX")"
+trap 'rm -rf "$NEW_DIR"' EXIT
 for cmd in $CMDS; do
   echo "Building $cmd..."
-  go build -buildvcs=false -tags "$GRAMMAR_TAGS" -ldflags "$VERSION_LDFLAGS" -o "$BIN_DIR/.$cmd.new$EXE" "./cmd/$cmd"
+  go build -buildvcs=false -tags "$GRAMMAR_TAGS" -ldflags "$VERSION_LDFLAGS" -o "$NEW_DIR/$cmd$EXE" "./cmd/$cmd"
 done
 # runecho-ir goes last: freshen retries until its version is new.
 for cmd in $CMDS; do
-  mv -f "$BIN_DIR/.$cmd.new$EXE" "$BIN_DIR/$cmd$EXE"
+  # Windows cannot replace a running .exe but can rename it, as `go build` does.
+  if [ -n "$EXE" ] && [ -e "$BIN_DIR/$cmd$EXE" ]; then
+    mv -f "$BIN_DIR/$cmd$EXE" "$BIN_DIR/$cmd$EXE~"
+  fi
+  mv -f "$NEW_DIR/$cmd$EXE" "$BIN_DIR/$cmd$EXE"
   echo "  Built: $BIN_DIR/$cmd$EXE"
 done
 

@@ -53,9 +53,9 @@ func (p pause) write(o Options) error {
 	return store.AtomicWriteFile(pausePath(o.StoreDir, o.Repo, o.Root), b)
 }
 
-func addFailure(o Options, identity string) {
+func addFailure(o Options, identity string) error {
 	p, _ := readPause(o)
-	_ = pause{Root: filepath.Clean(o.Root), Repo: o.Repo, Identity: identity, Release: o.Release,
+	return pause{Root: filepath.Clean(o.Root), Repo: o.Repo, Identity: identity, Release: o.Release,
 		Failures: p.Failures + 1, At: time.Now()}.write(o)
 }
 
@@ -85,15 +85,10 @@ func Prune(storeDir string) {
 		if err != nil || json.Unmarshal(b, &r) != nil {
 			continue
 		}
-		isState := path == statePath(storeDir, r.Root)
-		if !isState && path != pausePath(storeDir, r.Repo, r.Root) {
+		if path != statePath(storeDir, r.Root) && path != pausePath(storeDir, r.Repo, r.Root) {
 			continue
 		}
 		if _, err := os.Stat(r.Root); !errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if !isState {
-			_ = os.Remove(path)
 			continue
 		}
 		if unlock, ok := store.TryFileLock(lockPath(storeDir, r.Root)); ok {

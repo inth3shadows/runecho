@@ -142,13 +142,15 @@ func run(o Options, reindex bool) (Result, string) {
 func (b *builder) runReindex(base *ir.IR) (Result, string) {
 	// Counted first when unattended, so that one that is killed counts too.
 	if b.Unattended {
-		addFailure(b.Options, b.identity)
+		if err := addFailure(b.Options, b.identity); err != nil {
+			return Failed, err.Error()
+		}
 	}
 	result, detail := b.build(base)
 	if result == Failed || result == TooBig {
 		// None recorded: another reindex succeeded meanwhile.
 		if _, counted := readPause(b.Options); !b.Unattended || !counted {
-			addFailure(b.Options, b.identity)
+			_ = addFailure(b.Options, b.identity)
 		}
 	}
 	return result, detail

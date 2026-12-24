@@ -229,6 +229,19 @@ func TestReindex_OnlyUnattendedCountsBeforeItEnds(t *testing.T) {
 	}
 }
 
+// Adding a repo again is how its cap is changed: the old failures say nothing.
+func TestRepoAdd_ClearsPause(t *testing.T) {
+	home, root, name := slowRepo(t)
+	pauseRepo(t, home, root)
+	if code, _, errOut := runWith(t, home, []string{"runecho-ir", "repo", "rm", name}); code != ExitOK {
+		t.Fatalf("repo rm: exit %d: %s", code, errOut)
+	}
+	runWith(t, home, []string{"runecho-ir", "repo", "add", "--name=" + name, "--cap=1", "--no-hooks", root})
+	if _, _, errOut := reindexCmd(t, home, "--all"); strings.Contains(errOut, "skipped") {
+		t.Errorf("still paused after repo add:\n%s", errOut)
+	}
+}
+
 // Someone is waiting for `repo add`, and a limit set by hand is meant.
 func TestReindex_ShortLimitStillFails(t *testing.T) {
 	home, _, name := slowRepo(t)
@@ -243,6 +256,29 @@ func TestReindex_ShortLimitStillFails(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "index-builds")); err == nil {
 		t.Error("a longer build was started")
+	}
+}
+
+// A root whose longer builds never succeeded has no state file, only a pause and
+// the build lock.
+func TestReindexAll_PruneDropsLockOfFailedRoot(t *testing.T) {
+	home, root, name := slowRepo(t)
+	failLongBuilds(root)
+	reindexCmd(t, home, name)
+	indexbuild.OnPoint = nil
+	files := func() []string {
+		m, _ := filepath.Glob(filepath.Join(home, "index-builds", "*"))
+		return m
+	}
+	if got := files(); len(got) != 2 {
+		t.Fatalf("want a pause and a lock, have %v", got)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	reindexCmd(t, home, "--all", "--prune")
+	if got := files(); len(got) != 0 {
+		t.Errorf("left behind: %v", got)
 	}
 }
 

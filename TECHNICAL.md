@@ -198,8 +198,10 @@ index is in, with the enrollment's file cap, and records a `reindex` snapshot.
 - The hourly `--all` and the git hooks' `reindex .` skip a root for 24 hours, or
   until the next release, once two of these longer builds in a row have failed.
   `--all` names the skipped repos on one line, and they do not change its exit code.
-  An unattended one that is killed counts as failed; stopping a typed one does not.
-  Any successful build of the root ends the pause. The count is per enrollment, in
+  An `--all` or `.` build that is killed or stopped counts as failed, because
+  nothing tells the schedule and the hooks from a person; stopping
+  `repo reindex <name>` does not. A successful build for the enrollment ends the
+  pause, and so does `repo add`. The count is per enrollment, in
   `<hash>.pause.json` beside the state files. A failed reindex leaves the edit
   hook's own state as it was.
 - `repo add` keeps the 30 seconds, and so does everything when

@@ -614,3 +614,24 @@ func TestReindexFailureLeavesTheHookAlone(t *testing.T) {
 		t.Errorf("the next edit finds %q, want %q", d, Current)
 	}
 }
+
+// Without the count nothing would stop the hourly job from repeating a long build
+// that keeps being killed.
+func TestReindex_UnattendedNeedsThePauseFile(t *testing.T) {
+	f := newFixture(t)
+	o := f.reindexOpts()
+	// A directory in its place cannot be replaced by a file, even as root.
+	if err := os.MkdirAll(filepath.Join(pausePath(o.StoreDir, o.Repo, o.Root), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	built := false
+	OnPoint = func(string) { built = true }
+	r, why := Reindex(o)
+	f.want(r, Failed)
+	if built || why == "" {
+		t.Errorf("built = %v, reason %q; want it to stop first and say why", built, why)
+	}
+	o.Unattended = false
+	r, _ = Reindex(o)
+	f.want(r, Built)
+}

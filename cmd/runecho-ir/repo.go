@@ -116,6 +116,9 @@ func runRepoAdd(args []string) int {
 	enrolled, err2 := db.GetRepoByName(n)
 	if err2 == nil && enrolled != nil {
 		fmt.Printf("Indexing %s...\n", n)
+		if dir, err := runechoDir(); err == nil {
+			indexbuild.ReindexOK(buildOptions(dir, enrolled)) // perhaps re-added with another cap
+		}
 		reindexCode = doReindex(db, enrolled, reindexShort)
 	}
 

@@ -790,7 +790,8 @@ minutes after the reindex. Under launchd the two agents have no fixed offset, so
 freshen's line can land in `.1` as well. It reports a
 `periodic freshen` **warning** when that line is more than
 3 hours old (two missed hourly ticks), missing, or dated more than 5 minutes in
-the future. Right after `install --periodic` the first line can take up to an
+the future. It also warns when that line starts with `not updated: `, which
+freshen writes whenever it found a newer release and did not install it. Right after `install --periodic` the first line can take up to an
 hour to appear. On macOS it also asks launchd about each runecho LaunchAgent
 (`launchctl print gui/<uid>/<label>`, then `user/<uid>/<label>` when gui does not
 know it, read-only). A `launchd <label>` **failure** means spawn failed, the job

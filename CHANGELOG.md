@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.9] — 2026-12-24
+
+### Changed
+- fix(install): build under a stray .git, and have doctor report failed updates (#587)
+
 ## [0.91.8] — 2026-12-23
 
 ### Changed

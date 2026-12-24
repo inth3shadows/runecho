@@ -310,6 +310,11 @@ runecho-ir repo reindex myproject
 Run this after meaningful work if you want later diffs to compare against the
 new state instead of the old one.
 
+On a large repo it can take several minutes. After the first 30 seconds it no
+longer holds up your edits while it reads files. If a repo keeps failing, the
+hourly job and the git hooks skip it for a day at a time; the command above, with
+the repo's name, always tries.
+
 > **Auto-fresh index:** the Claude Code PostToolUse hook
 > (`runecho-guard --outcome-mode`) incrementally re-indexes just the file you
 > touched into a rolling `auto` snapshot on each edit. The guard's next check

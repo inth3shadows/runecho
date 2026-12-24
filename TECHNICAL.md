@@ -188,6 +188,26 @@ starts `runecho-guard --build-index` in its own session and returns.
   gone, unless its parent folder exists and is not in a git working tree: a
   removed worktree and a missing subfolder look the same otherwise.
 
+**`repo reindex` uses the same build when it runs out of time.** It first tries
+as before: 30 seconds, holding the refresh lock. If that is not enough it lets go
+of the lock and runs the two passes above on the enrolled root, whatever state its
+index is in, with the enrollment's file cap, and records a `reindex` snapshot.
+
+- `repo reindex <name>` always tries. If another build of that root is running it
+  says so and exits 2.
+- The hourly `--all` and the git hooks' `reindex .` skip a root for 24 hours, or
+  until the next release, once two of these longer builds in a row have failed.
+  `--all` names the skipped repos on one line, and they do not change its exit code.
+  An `--all` or `.` build that is killed or stopped counts as failed, because
+  nothing tells the schedule and the hooks from a person; stopping
+  `repo reindex <name>` does not. A successful build for the enrollment ends the
+  pause, and so does `repo add`. The count is per enrollment, in
+  `<hash>.pause.json` beside the state files. A failed reindex leaves the edit
+  hook's own state as it was.
+- `repo add` keeps the 30 seconds, and so does everything when
+  `RUNECHO_GENERATE_TIMEOUT` is set (to that value) or on Windows.
+- `reindex --all --prune` deletes both kinds of file for roots that no longer exist.
+
 With `RUNECHO_DEBUG=1`, `e6` records in `decisions.jsonl` show `build-start`,
 `build-running`, `build-cooldown` and `build-start-fail` from the hook, and
 `build-built`, `build-not-due`, `build-failed`, `build-too-big` and

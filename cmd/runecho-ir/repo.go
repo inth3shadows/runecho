@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -10,7 +12,11 @@ import (
 
 	"github.com/inth3shadows/runecho/internal/dirstate"
 	"github.com/inth3shadows/runecho/internal/gitutil"
+	"github.com/inth3shadows/runecho/internal/indexbuild"
+	"github.com/inth3shadows/runecho/internal/ir"
 	"github.com/inth3shadows/runecho/internal/snapshot"
+	"github.com/inth3shadows/runecho/internal/store"
+	"github.com/inth3shadows/runecho/internal/version"
 )
 
 // runRepo dispatches the central-store registry subcommands.
@@ -110,7 +116,10 @@ func runRepoAdd(args []string) int {
 	enrolled, err2 := db.GetRepoByName(n)
 	if err2 == nil && enrolled != nil {
 		fmt.Printf("Indexing %s...\n", n)
-		reindexCode = doReindex(db, enrolled)
+		if dir, err := runechoDir(); err == nil {
+			indexbuild.ReindexOK(buildOptions(dir, enrolled)) // perhaps re-added with another cap
+		}
+		reindexCode = doReindex(db, enrolled, reindexShort)
 	}
 
 	// Auto-install all git hooks unless suppressed.
@@ -282,7 +291,15 @@ func runRepoReindex(args []string) int {
 		}
 	}
 
-	return doReindex(db, repo)
+	mode := reindexNamed
+	if arg == "." { // what the git hooks run
+		mode = reindexUnattended
+		if pausedReindex(repo) {
+			fmt.Fprintln(os.Stderr, pausedSummary([]string{repo.Name}))
+			return ExitOK
+		}
+	}
+	return doReindex(db, repo, mode)
 }
 
 // runRepoReindexAll reindexes every enrolled repo in sequence. With prune set
@@ -317,14 +334,22 @@ func runRepoReindexAll(prune bool, keepN int) int {
 	// that failed. They are never purged here (see runRepoPruneMissing).
 	exitCode := ExitOK
 	missing := 0
+	var paused []string
 	for i := range repos {
 		if rootIsMissing(repos[i].EffectiveSourceRoot()) {
 			missing++
 			continue
 		}
-		if c := doReindex(db, &repos[i]); c != 0 {
+		if pausedReindex(&repos[i]) {
+			paused = append(paused, repos[i].Name)
+			continue
+		}
+		if c := doReindex(db, &repos[i], reindexUnattended); c != 0 {
 			exitCode = c
 		}
+	}
+	if len(paused) > 0 {
+		fmt.Fprintln(os.Stderr, pausedSummary(paused))
 	}
 	if missing > 0 {
 		fmt.Fprintln(os.Stderr, missingRootSummary(missing, len(repos)))
@@ -347,13 +372,16 @@ func runRepoReindexAll(prune bool, keepN int) int {
 		} else if n > 0 {
 			fmt.Printf("Pruned %d reindex snapshot(s) (keep=%d).\n", n, keepN)
 		}
+		if dir, err := runechoDir(); err == nil {
+			indexbuild.Prune(dir)
+		}
 	}
 	return exitCode
 }
 
 // doReindex is the shared reindex implementation: builds IR, saves ir.json,
 // stores a snapshot, and updates the repo's last-indexed timestamp.
-func doReindex(db *snapshot.DB, repo *snapshot.Repo) int {
+func doReindex(db *snapshot.DB, repo *snapshot.Repo, mode reindexMode) int {
 	srcRoot := repo.EffectiveSourceRoot()
 	// Say what is actually wrong. Left to buildIR, a vanished enrolled root
 	// reads "path does not exist ... (expected a root directory or a subcommand
@@ -367,9 +395,21 @@ func doReindex(db *snapshot.DB, repo *snapshot.Repo) int {
 	// that also load-modify-saves ir.json would otherwise lose (or be lost to) this
 	// reindex — exactly what CLAUDE.md tells the user to run on staleness (#137).
 	// Mirrors the hook, which holds the same lock across its own generate→save.
-	exitCode := 0
+	exitCode, tooSlow := 0, false
+	limit := cliGenerateTimeout()
 	withRepoRefreshLock(repo.ID, func() {
-		irData, stats, code := buildIR(srcRoot, repo.FileCap)
+		first := limit
+		if first == 0 {
+			first = reindexLimit
+		}
+		irData, stats, code, err := tryBuildIR(srcRoot, repo.FileCap, first)
+		if errors.Is(err, context.DeadlineExceeded) && limit == 0 && mode != reindexShort && store.CanLock {
+			tooSlow = true
+			return
+		}
+		if err != nil {
+			code = printErr(err)
+		}
 		if code != 0 {
 			exitCode = code
 			return
@@ -404,8 +444,78 @@ func doReindex(db *snapshot.DB, repo *snapshot.Repo) int {
 			fmt.Printf("Unchanged %s: snapshot id=%d files=%d root_hash=%s (touched)%s\n",
 				repo.Name, id, len(irData.Files), short, coverageSuffix(stats))
 		}
+		if dir, err := runechoDir(); err == nil {
+			indexbuild.ReindexOK(buildOptions(dir, repo))
+		}
 	})
+	if tooSlow {
+		return longReindex(repo, mode)
+	}
 	return exitCode
+}
+
+// reindexMode is who asked for a reindex, which decides what happens when it
+// does not finish within the default limit.
+type reindexMode int
+
+const (
+	reindexShort      reindexMode = iota // `repo add`: fail, someone is waiting
+	reindexNamed                         // `repo reindex <name>`: a longer build
+	reindexUnattended                    // the schedule and the git hooks: the same, but not while paused
+)
+
+// reindexLimit is a reindex's first limit when the environment sets none.
+// Changed only in tests.
+var reindexLimit = ir.DefaultGenerateTimeout
+
+// longReindex finishes a reindex that ran out of time under the refresh lock
+// with the build the edit hook uses (#580). It has minutes, and edits do not wait
+// for the slow part.
+func longReindex(repo *snapshot.Repo, mode reindexMode) int {
+	dir, err := runechoDir()
+	if err != nil {
+		return printErr(err)
+	}
+	if mode == reindexNamed {
+		fmt.Printf("Indexing %s takes longer than %s; continuing without holding up edits...\n", repo.Name, reindexLimit)
+	}
+	opts := buildOptions(dir, repo)
+	opts.Unattended = mode == reindexUnattended
+	result, detail := indexbuild.Reindex(opts)
+	switch result {
+	case indexbuild.Built:
+		fmt.Printf("Reindexed %s: finished by the longer build\n", repo.Name)
+		return ExitOK
+	case indexbuild.Busy:
+		fmt.Fprintf(os.Stderr, "Another build of %s is already running; not reindexed\n", repo.Name)
+		if mode == reindexUnattended {
+			return ExitOK
+		}
+		return ExitError
+	case indexbuild.RootGone:
+		return printErr(fmt.Errorf("source root of %s went away during the build: %q", repo.Name, opts.Root))
+	}
+	return printErr(fmt.Errorf("reindex %s: %s: %s", repo.Name, result, detail))
+}
+
+func buildOptions(storeDir string, repo *snapshot.Repo) indexbuild.Options {
+	return indexbuild.Options{StoreDir: storeDir, Repo: repo.Name, Root: repo.EffectiveSourceRoot(), Release: version.Version}
+}
+
+// pausedReindex reports whether repo's unattended reindexes are paused because
+// the longer build keeps failing too. A limit set by hand replaces that build,
+// so its failures say nothing.
+func pausedReindex(repo *snapshot.Repo) bool {
+	if limit, _ := ir.ParseTimeout(os.Getenv(ir.TimeoutEnv)); limit != 0 {
+		return false
+	}
+	dir, err := runechoDir()
+	return err == nil && indexbuild.SkipReindex(buildOptions(dir, repo))
+}
+
+func pausedSummary(names []string) string {
+	return fmt.Sprintf("%d repo(s) skipped, retried once a day after repeated failures: %s — to try now: runecho-ir repo reindex <name>",
+		len(names), strings.Join(names, ", "))
 }
 
 // defaultPruneKeep is how many "reindex" snapshots per repo `repo prune` keeps.

@@ -453,3 +453,185 @@ func TestBuildNotEnrolled(t *testing.T) {
 		t.Error("an index was saved for a repo that is not enrolled")
 	}
 }
+
+func (f *fixture) reindex() Result {
+	r, _ := Reindex(Options{StoreDir: f.home, Repo: "r", Root: f.root, Release: "v1"})
+	return r
+}
+
+// Reindex builds where Run would not: a current index, and after a failure.
+func TestReindexAlwaysBuilds(t *testing.T) {
+	f := newFixture(t)
+	f.want(f.run(), Built)
+	f.want(f.run(), NotDue)
+	f.want(f.reindex(), Built)
+
+	old := firstPassLimit
+	firstPassLimit = time.Nanosecond
+	t.Cleanup(func() { firstPassLimit = old })
+	f.want(f.reindex(), Failed)
+	firstPassLimit = old
+	f.want(f.run(), NotDue)
+	f.want(f.reindex(), Built)
+}
+
+func TestReindexKeepsFileCap(t *testing.T) {
+	f := newFixture(t)
+	db, err := snapshot.Open(filepath.Join(f.home, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnrollRepo("capped", f.root, f.root, 1); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	r, _ := Reindex(Options{StoreDir: f.home, Repo: "capped", Root: f.root, Release: "v1"})
+	f.want(r, Built)
+	if f.indexed("a.go") == f.indexed("b.go") {
+		t.Error("want exactly one of the two files under a cap of 1")
+	}
+}
+
+// reindexOpts is an unattended reindex of the worktree.
+func (f *fixture) reindexOpts() Options {
+	return Options{StoreDir: f.home, Repo: "r", Root: f.root, Release: "v1", Unattended: true}
+}
+
+func (f *fixture) wantSkipped(o Options, want bool) {
+	f.t.Helper()
+	if got := SkipReindex(o); got != want {
+		f.t.Errorf("skipped = %v, want %v (%+v)", got, want, o)
+	}
+}
+
+// failReindex runs o with a first pass that cannot finish, and during it calls
+// meanwhile.
+func (f *fixture) failReindex(o Options, meanwhile func()) {
+	f.t.Helper()
+	old := firstPassLimit
+	defer func() { firstPassLimit, OnPoint = old, nil }()
+	firstPassLimit = time.Nanosecond
+	if meanwhile != nil {
+		onPoint("round", 1, meanwhile)
+	}
+	r, _ := Reindex(o)
+	f.want(r, Failed)
+}
+
+func TestSkipReindex(t *testing.T) {
+	f := newFixture(t)
+	o := f.reindexOpts()
+	back := func(d time.Duration) {
+		t.Helper()
+		p, ok := readPause(o)
+		if !ok {
+			t.Fatal("no pause recorded")
+		}
+		p.At = p.At.Add(-d)
+		if err := p.write(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.wantSkipped(o, false)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, false)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, true)
+	newer := o
+	newer.Release = "v2"
+	f.wantSkipped(newer, false)
+	back(25 * time.Hour)
+	f.wantSkipped(o, false)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, true)
+
+	// The edit hook's build proves the root can be built.
+	f.want(f.run(), Built)
+	f.wantSkipped(o, false)
+
+	f.failReindex(o, nil)
+	f.failReindex(o, nil)
+	ReindexOK(o)
+	f.wantSkipped(o, false)
+}
+
+// A process killed partway never says so. The hourly job must not repeat that
+// every hour, but Ctrl-C on a reindex someone typed is not a failure.
+func TestSkipReindex_Killed(t *testing.T) {
+	for _, unattended := range []bool{true, false} {
+		f := newFixture(t)
+		o := f.reindexOpts()
+		o.Unattended = unattended
+		f.failReindex(o, nil)
+		f.failReindex(o, func() { f.wantSkipped(o, unattended) })
+		f.wantSkipped(o, true)
+	}
+}
+
+func TestSkipReindex_SuccessDuringAFailingBuild(t *testing.T) {
+	f := newFixture(t)
+	o := f.reindexOpts()
+	f.failReindex(o, nil)
+	f.failReindex(o, func() { ReindexOK(o) })
+	f.wantSkipped(o, false)
+}
+
+func TestSkipReindex_EnrollmentsSharingARoot(t *testing.T) {
+	f := newFixture(t)
+	db, err := snapshot.Open(filepath.Join(f.home, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnrollRepo("capped", f.home, f.root, 1); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	o, capped := f.reindexOpts(), f.reindexOpts()
+	capped.Repo = "capped"
+	f.failReindex(o, nil)
+	f.failReindex(o, nil)
+	f.wantSkipped(o, true)
+	f.wantSkipped(capped, false)
+	ReindexOK(capped)
+	f.wantSkipped(o, true)
+}
+
+// The edit hook decides from its own record, which a failed reindex, having
+// changed nothing, must leave alone.
+func TestReindexFailureLeavesTheHookAlone(t *testing.T) {
+	f := newFixture(t)
+	f.want(f.run(), Built)
+	before := f.state()
+	f.failReindex(f.reindexOpts(), func() {
+		if got := f.state(); got != before {
+			t.Errorf("during the build: state %+v, want %+v", got, before)
+		}
+	})
+	if got := f.state(); got != before {
+		t.Errorf("state %+v, want %+v", got, before)
+	}
+	if d := f.check(true); d != Current {
+		t.Errorf("the next edit finds %q, want %q", d, Current)
+	}
+}
+
+// Without the count nothing would stop the hourly job from repeating a long build
+// that keeps being killed.
+func TestReindex_UnattendedNeedsThePauseFile(t *testing.T) {
+	f := newFixture(t)
+	o := f.reindexOpts()
+	// A directory in its place cannot be replaced by a file, even as root.
+	if err := os.MkdirAll(filepath.Join(pausePath(o.StoreDir, o.Repo, o.Root), "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	built := false
+	OnPoint = func(string) { built = true }
+	r, why := Reindex(o)
+	f.want(r, Failed)
+	if built || why == "" {
+		t.Errorf("built = %v, reason %q; want it to stop first and say why", built, why)
+	}
+	o.Unattended = false
+	r, _ = Reindex(o)
+	f.want(r, Built)
+}

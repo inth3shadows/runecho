@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 const (
 	firstCooldown = 10 * time.Minute
 	laterCooldown = time.Hour
+	reindexPause  = 24 * time.Hour
 )
 
 // Decision is what Check found.
@@ -51,6 +53,9 @@ type state struct {
 	Detail   string    `json:"detail,omitempty"`
 	Failures int       `json:"failures"` // in a row; a running build counts as one
 	At       time.Time `json:"at"`
+
+	ReindexFailures int       `json:"reindex_failures,omitempty"` // in a row, of Reindex alone
+	ReindexAt       time.Time `json:"reindex_at,omitzero"`
 }
 
 func statePath(storeDir, root string) string {
@@ -146,4 +151,65 @@ func Check(storeDir, root, release, head string, usable bool) Decision {
 		unlock()
 	}
 	return d
+}
+
+// SkipReindex reports whether unattended reindexes should leave root alone: its
+// last two both failed even with Reindex's longer limit, the latest within a day.
+func SkipReindex(storeDir, root, release string) bool {
+	root = filepath.Clean(root)
+	identity, _, err := identify(root)
+	if err != nil {
+		return false
+	}
+	s := readState(storeDir, root, identity, release)
+	age := time.Since(s.ReindexAt)
+	return s.ReindexFailures > 1 && age >= 0 && age < reindexPause
+}
+
+// ReindexOK forgets root's failed reindexes, after one that did not need Reindex.
+func ReindexOK(storeDir, root, release string) {
+	root = filepath.Clean(root)
+	identity, _, err := identify(root)
+	if err != nil || readState(storeDir, root, identity, release).ReindexFailures == 0 {
+		return
+	}
+	unlock, ok := store.TryFileLock(lockPath(storeDir, root))
+	if !ok {
+		return // the build under way records its own result
+	}
+	defer unlock()
+	s := readState(storeDir, root, identity, release)
+	s.ReindexFailures = 0
+	_ = s.write(storeDir)
+}
+
+// Prune deletes the state of roots that no longer exist, and returns how many.
+func Prune(storeDir string) int {
+	dir := filepath.Join(storeDir, "index-builds")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		path := filepath.Join(dir, e.Name())
+		b, err := os.ReadFile(path)
+		var s state
+		if err != nil || json.Unmarshal(b, &s) != nil || path != statePath(storeDir, s.Root) {
+			continue
+		}
+		if _, err := os.Stat(s.Root); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		unlock, ok := store.TryFileLock(lockPath(storeDir, s.Root))
+		if !ok {
+			continue
+		}
+		if os.Remove(path) == nil {
+			n++
+		}
+		_ = os.Remove(lockPath(storeDir, s.Root))
+		unlock()
+	}
+	return n
 }

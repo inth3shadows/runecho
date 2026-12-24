@@ -32,6 +32,7 @@ type Result string
 const (
 	Built    Result = "built"
 	NotDue   Result = "not-due" // running elsewhere, already current, or cooling down
+	Busy     Result = "busy"    // Reindex only: running elsewhere
 	RootGone Result = "root-gone"
 	Failed   Result = "failed"
 	TooBig   Result = "too-big"
@@ -61,6 +62,7 @@ type builder struct {
 	hasGit   bool
 	repo     *snapshot.Repo
 	st       state
+	reindex  bool
 }
 
 // Run builds root's index and writes it to ir.json and the store.
@@ -69,29 +71,42 @@ type builder struct {
 // the refresh lock, re-hashes every file and re-reads only what changed, so an
 // edit made during the first pass is included.
 func Run(o Options) Result {
+	result, _ := run(o, false)
+	return result
+}
+
+// Reindex is Run for `repo reindex`, on the enrolled root itself. It builds even
+// when the index is current or a build failed recently, keeps the enrollment's
+// file cap, and records a reindex snapshot. The string says why it failed.
+func Reindex(o Options) (Result, string) { return run(o, true) }
+
+func run(o Options, reindex bool) (Result, string) {
 	o.Root = filepath.Clean(o.Root)
-	b := builder{Options: o}
+	b := builder{Options: o, reindex: reindex}
 	var err error
 	if b.identity, b.hasGit, err = identify(o.Root); err != nil {
-		return RootGone
+		return RootGone, err.Error()
 	}
 	if b.repo, err = b.enrollment(); err != nil {
-		return Failed
+		return Failed, err.Error()
 	}
 	if err := os.MkdirAll(filepath.Dir(statePath(o.StoreDir, o.Root)), 0o700); err != nil {
-		return Failed
+		return Failed, err.Error()
 	}
 	unlock, ok := lockForBuild(lockPath(o.StoreDir, o.Root))
 	if !ok {
-		return NotDue
+		if reindex {
+			return Busy, ""
+		}
+		return NotDue, ""
 	}
 	defer unlock()
 
 	head, _ := gitutil.Head(o.Root)
 	base, usable := load(o.Root)
 	b.st = readState(o.StoreDir, o.Root, b.identity, o.Release)
-	if b.st.decide(head, usable, time.Now()) != Start {
-		return NotDue
+	if !reindex && b.st.decide(head, usable, time.Now()) != Start {
+		return NotDue, ""
 	}
 	// Written first, so a build that is killed counts as a failure. Without it
 	// nothing would stop every edit from starting another. Not Built until this
@@ -99,8 +114,12 @@ func Run(o Options) Result {
 	b.st.Built = false
 	b.st.Result, b.st.Detail, b.st.At = resultRunning, "", time.Now()
 	b.st.Failures++
+	if reindex {
+		b.st.ReindexFailures++
+		b.st.ReindexAt = b.st.At
+	}
 	if err := b.st.write(o.StoreDir); err != nil {
-		return Failed
+		return Failed, err.Error()
 	}
 
 	result, detail := b.build(base)
@@ -115,7 +134,7 @@ func Run(o Options) Result {
 		}
 		_ = b.st.write(o.StoreDir)
 	}
-	return result
+	return result, detail
 }
 
 func lockForBuild(path string) (unlock func(), ok bool) {
@@ -143,7 +162,11 @@ func (b *builder) update(x *ir.IR, limit time.Duration) (*ir.IR, ir.Stats, error
 	if b.Limit != 0 {
 		limit = b.Limit
 	}
-	return ir.NewGenerator(ir.GeneratorConfig{GenerateTimeout: limit}).Update(x, b.Root)
+	config := ir.GeneratorConfig{GenerateTimeout: limit}
+	if b.reindex {
+		config.FileCap = b.repo.FileCap
+	}
+	return ir.NewGenerator(config).Update(x, b.Root)
 }
 
 func (b *builder) openStore() (*snapshot.DB, error) {
@@ -240,6 +263,7 @@ func (b *builder) finish(x *ir.IR) (next *ir.IR, result Result, detail string) {
 		at("stored")
 		b.st.Built, b.st.Head = true, head
 		b.st.Result, b.st.Detail, b.st.Failures, b.st.At = resultOK, "", 0, time.Now()
+		b.st.ReindexFailures = 0
 		_ = b.st.write(b.StoreDir)
 	})
 	return next, result, detail
@@ -263,7 +287,12 @@ func (b *builder) save(db *snapshot.DB, y *ir.IR, stats ir.Stats) (Result, strin
 	if err != nil {
 		return Failed, "save: " + err.Error()
 	}
-	if _, err := db.RollAutoSnapshot(b.repo.ID, "", b.Root, y); err != nil {
+	if b.reindex {
+		_, _, err = db.SaveReindexSnapshot(b.repo.ID, "", b.Root, y)
+	} else {
+		_, err = db.RollAutoSnapshot(b.repo.ID, "", b.Root, y)
+	}
+	if err != nil {
 		return Failed, "store: " + err.Error()
 	}
 	_ = db.TouchRepo(b.repo.ID, time.Now(), stats.ParseErrors, stats.SupportedSeen)

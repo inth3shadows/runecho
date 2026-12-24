@@ -453,3 +453,90 @@ func TestBuildNotEnrolled(t *testing.T) {
 		t.Error("an index was saved for a repo that is not enrolled")
 	}
 }
+
+func (f *fixture) reindex() Result {
+	r, _ := Reindex(Options{StoreDir: f.home, Repo: "r", Root: f.root, Release: "v1"})
+	return r
+}
+
+// Reindex builds where Run would not: a current index, and after a failure.
+func TestReindexAlwaysBuilds(t *testing.T) {
+	f := newFixture(t)
+	f.want(f.run(), Built)
+	f.want(f.run(), NotDue)
+	f.want(f.reindex(), Built)
+
+	old := firstPassLimit
+	firstPassLimit = time.Nanosecond
+	t.Cleanup(func() { firstPassLimit = old })
+	f.want(f.reindex(), Failed)
+	firstPassLimit = old
+	f.want(f.run(), NotDue)
+	f.want(f.reindex(), Built)
+}
+
+func TestReindexKeepsFileCap(t *testing.T) {
+	f := newFixture(t)
+	db, err := snapshot.Open(filepath.Join(f.home, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.EnrollRepo("capped", f.root, f.root, 1); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	r, _ := Reindex(Options{StoreDir: f.home, Repo: "capped", Root: f.root, Release: "v1"})
+	f.want(r, Built)
+	if f.indexed("a.go") == f.indexed("b.go") {
+		t.Error("want exactly one of the two files under a cap of 1")
+	}
+}
+
+func TestSkipReindex(t *testing.T) {
+	f := newFixture(t)
+	skipped := func(want bool) {
+		t.Helper()
+		if got := SkipReindex(f.home, f.root, "v1"); got != want {
+			t.Errorf("skipped = %v, want %v (state: %+v)", got, want, f.state())
+		}
+	}
+	old := firstPassLimit
+	t.Cleanup(func() { firstPassLimit = old })
+	fail := func() {
+		t.Helper()
+		firstPassLimit = time.Nanosecond
+		f.want(f.reindex(), Failed)
+		firstPassLimit = old
+	}
+	back := func(d time.Duration) {
+		t.Helper()
+		s := f.state()
+		s.At, s.ReindexAt = s.At.Add(-d), s.ReindexAt.Add(-d)
+		if err := s.write(f.home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	skipped(false)
+	fail()
+	skipped(false)
+	fail()
+	skipped(true)
+	if SkipReindex(f.home, f.root, "v2") {
+		t.Error("a new release should try again")
+	}
+	back(25 * time.Hour)
+	skipped(false)
+	fail()
+	skipped(true)
+
+	// The edit hook's build proves the root can be built.
+	back(2 * time.Hour)
+	skipped(true)
+	f.want(f.run(), Built)
+	skipped(false)
+
+	fail()
+	fail()
+	ReindexOK(f.home, f.root, "v1")
+	skipped(false)
+}

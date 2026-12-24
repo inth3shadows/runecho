@@ -122,23 +122,33 @@ func requireExistingDir(absRoot, displayPath string) int {
 }
 
 func buildIR(root string, fileCap int) (*ir.IR, ir.Stats, int) {
+	result, stats, code, err := tryBuildIR(root, fileCap, cliGenerateTimeout())
+	if err != nil {
+		code = printErr(err)
+	}
+	return result, stats, code
+}
+
+// tryBuildIR is buildIR within limit, except that it returns a failed build's
+// error instead of printing it.
+func tryBuildIR(root string, fileCap int, limit time.Duration) (*ir.IR, ir.Stats, int, error) {
 	abs, err := filepath.Abs(root)
 	if err != nil {
-		return nil, ir.Stats{}, printErr(err)
+		return nil, ir.Stats{}, 0, err
 	}
 	if code := requireExistingDir(abs, root); code != 0 {
-		return nil, ir.Stats{}, code
+		return nil, ir.Stats{}, code, nil
 	}
 	generator := ir.NewGenerator(ir.GeneratorConfig{
 		IgnoredPaths:    ir.DefaultIgnoredPaths,
 		FileCap:         fileCap,
-		GenerateTimeout: cliGenerateTimeout(),
+		GenerateTimeout: limit,
 	})
 	result, stats, err := generateIR(generator, abs)
 	if err != nil {
-		return nil, ir.Stats{}, printErr(fmt.Errorf("generate IR for %q: %w", abs, err))
+		return nil, ir.Stats{}, 0, fmt.Errorf("generate IR for %q: %w", abs, err)
 	}
-	return result, stats, 0
+	return result, stats, 0, nil
 }
 
 // coverageSuffix formats " coverage=N/M (P%)" from walk stats, or "" when the

@@ -125,6 +125,7 @@ is fully finished.
 | `internal/ir/hasher.go` | `HashFile`, `HashBytes`, `ComputeRootHash` (sorted `path:hash` pairs → SHA-256) | — |
 | `internal/ir/storage.go` | Canonical JSON marshal (sorted) + `Save`/`Load` of `.ai/ir.json` | — |
 | `internal/snapshot/db.go` | `Open` (pragmas, `quick_check`, migrations; records the check outcome), `OpenFast`, `CorruptFinding`/`NeedsCheck`, versioned `migrate`, `Health`, `BackupTo` | `ir` |
+| `internal/snapshot/upgrade.go` | Heavy migration gate, verified pre-upgrade backup, retry state and cleanup | `store` |
 | `internal/snapshot/registry.go` | `repos` table CRUD: `EnrollRepo`, `GetRepoBy*`, `ListRepos`, `TouchRepo`, `PurgeRepo` | — |
 | `internal/snapshot/snapshot.go` | `SaveSnapshot`, `List`, `GetByID`, `GetLatestByLabel` (all repo-scoped) | `ir` |
 | `internal/snapshot/diff.go` | `Diff`, `DiffLive`, formatters | — |
@@ -383,7 +384,10 @@ resolves off the repo row alone, call-shape resolves against the edited
 file's own declarations, and lint resolves against the Write payload itself,
 so with `RUNECHO_GUARD_CONTRACT=1` / `RUNECHO_GUARD_CALLSHAPE=1` /
 `RUNECHO_GUARD_LINT=1` those three still answer on a repo with no usable
-snapshot, and the latter two also answer on an unenrolled tree (#261). A
+snapshot, and the latter two also answer on an unenrolled tree (#261).
+While a store upgrade is pending, the hook includes the upgrade advice and
+still runs enabled call-shape and lint checks. Strict pre-commit blocks on
+this loss of symbol coverage. A
 schema-newer store is never one of these: that advisory is surfaced instead,
 because a stale binary is the thing the user has to fix first. "Repo not
 enrolled" has one more exception of its own (#392): the FIRST edit in a given
@@ -398,7 +402,7 @@ before the unenrolled arm existed, so the one user it was built for — hook wir
 nothing enrolled — was told nothing. That arm now resolves the repo's git
 identities directly (no store to resolve against) and creates `$RUNECHO_HOME`
 itself, `0700`, to hold the marker. It still never creates `history.db`: opening
-one would migrate a schema from a PreToolUse hook. Repo
+one would run lightweight migrations from a PreToolUse hook. Repo
 resolution is three-tier: git-common-dir key (O(1), schema V4) → enrolled-path
 lookup → worktree-list scan, backfilling `common_dir` on a hit so the next fire
 takes the fast path.
@@ -739,6 +743,35 @@ Schema history (`internal/snapshot/db.go`, `SchemaVersion = len(migrations)`):
 | 8 | `symbols.sig_hash` — per-symbol body hash for modified-symbol diff |
 | 9 | `contracts` table |
 
+**Store upgrades.** V9 is current and has no heavy steps. Ordinary opens
+apply light steps and can run any step when `files` is absent or empty.
+With indexed files, they stop at the first heavy step with `ErrUpgradePending`.
+Both the initial check and the check under SQLite's write lock enforce this.
+The guard skips symbol checks and per-edit refresh logs `upgrade-pending`.
+
+Only `repo reindex --all` and `runecho-ir store upgrade` may proceed. Both
+take a SQLite write lock on `history.db.upgrade.lock` without waiting, then
+check the version again. The hourly sweep waits 24 hours after a failed or
+interrupted attempt; the manual command retries at once, and always reindexes
+all enrolled repos. A busy store is not a failure and is tried
+again next hour. An unavailable upgrade stops the sweep before indexing or
+pruning.
+
+`history.db.upgrade.json` records the attempt before it starts. The upgrader
+runs `quick_check`, requires free space of 1.5 times the database plus WAL
+(where measurable), and writes a checked 0600 copy to
+`backups/pre-v<next version>-<UTC time>.db`. Only then do the steps run. If
+they fail and the store is unchanged, the attempt deletes its own copy. It
+never touches a copy an earlier run left, because the store may have been
+restored since. A week after a success, a passing `doctor` check lists the
+copies you can delete.
+
+After the steps it runs one `VACUUM` and a truncating checkpoint; those errors
+are warnings, and a failed `VACUUM` is retried (daily by the sweep). If the
+process dies after a heavy step committed, the next call finishes the job. A
+damaged store is recorded as damage, not as a failed upgrade: once restored,
+it upgrades at the next attempt.
+
 **Retention.** `runecho-ir repo prune` keeps the newest `--keep` (default 12)
 `reindex` snapshots per repo and deletes the rest through `deleteSnapshotsTx`,
 the single child-first delete path (issue #13 — never add a second one). Only
@@ -852,7 +885,7 @@ job before retention shipped keeps running the old reindex-only command, so
 (`install --periodic` rewrites it). It is a **flag** rather than a
 chained `&& repo prune` because the macOS LaunchAgent runs an argv array with no
 shell — a chained command would work in the crontab line and silently not on
-macOS. It never vacuums: deleting rows frees pages *inside* the file, and only
+macOS. Routine pruning skips VACUUM: deleting rows frees pages *inside* the file, and only
 `VACUUM` returns them to the filesystem, which rewrites every live page and has
 no business on an hourly timer. Growth is bounded without it (SQLite reuses
 freed pages), so `repo prune --vacuum` is the one-time step for shrinking a
@@ -879,9 +912,11 @@ concurrency test). `Open` runs `PRAGMA quick_check` and refuses a corrupt or
 newer-than-supported database; `OpenFast` skips that whole-file scan (~3 s at
 ~0.9 GiB). Since #441:
 
-- **Always checked (`Open`):** `runecho-ir backup`, `repo prune`,
+- **Backup:** `runecho-ir backup` uses `OpenForBackup`: the same checks as
+  `Open`, except that a pending upgrade does not stop it.
+- **Always checked (`Open`):** `repo prune`,
   `repo prune-missing`, `repo rm`, and the hourly `repo reindex --all` — whatever
-  copies the store, bulk-deletes from it, or sweeps it.
+  bulk-deletes from the store or sweeps it.
 - **Checked when stale:** every other `runecho-ir` command (including the
   background `repo reindex .` after commits) re-runs the scan when the last pass
   is over 24 h old or a failure is recorded; otherwise it opens fast.
@@ -1072,7 +1107,7 @@ why. Defer
 reasons: `clean`, `stale-ir`, `no-repo` (which since #402 also covers a machine
 with no store at all — previously `store-degraded`, and in practice unlogged,
 since the log needs the same directory), `store-degraded`, `check-degraded`,
-`schema-newer`, `unknown-lang`, `bad-path`, `empty-input`, `parse-fail`,
+`schema-newer`, `upgrade-pending`, `unknown-lang`, `bad-path`, `empty-input`, `parse-fail`,
 `timeout`, `panic`. A `timeout` with `mode: outcome` is an index refresh that
 ran out of time after an edit. Since #580 it carries `file` and `step`, the part
 it was in: `resolve` (open `history.db` and find the repo), `lock-wait`, `load`
@@ -1303,6 +1338,7 @@ go build ./... && go vet ./... && go test ./... -race -cover   # full verificati
 go test -race ./internal/snapshot/                # concurrency safety
 go test -run=x -fuzz=FuzzJSParser ./internal/parser   # parser fuzzing
 govulncheck ./...                                 # reachable-CVE scan
+runecho-ir store upgrade                          # apply a pending upgrade and reindex all
 runecho-ir backup [dest.db]                       # atomic VACUUM INTO backup
 runecho-ir repo prune --dry-run                   # what retention would delete
 runecho-ir repo prune [--keep=12] [--repo=<name>] # trim reindex history

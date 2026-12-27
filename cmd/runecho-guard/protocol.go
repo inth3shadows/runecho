@@ -207,6 +207,8 @@ func decodeProtocolInput(in io.Reader) (hookEdit, string, string) {
 // protocol-only tokens a reader would have to learn twice.
 func degradedReasonFor(res lookupResult) string {
 	switch {
+	case res.UpgradePending:
+		return "upgrade-pending"
 	case res.Warn != "":
 		return "schema-newer"
 	case res.NoRepo:

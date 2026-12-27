@@ -310,6 +310,31 @@ func runRepoReindexAll(prune bool, keepN int) int {
 	// First, before anything writes: when stdout is the scheduled log and it is
 	// over the cap, this run's output (and the next spawn's) moves on (#554).
 	rotateScheduledLog()
+	return runStoreUpgrade(true, prune, keepN)
+}
+
+func runStoreUpgrade(sweep, prune bool, keepN int) int {
+	dir, err := runechoDir()
+	if err != nil {
+		return printErr(err)
+	}
+	result, err := snapshot.Upgrade(filepath.Join(dir, "history.db"), sweep)
+	if err != nil {
+		return printErr(err)
+	}
+	if result.Warning != "" {
+		fmt.Fprintln(os.Stderr, "Warning: store upgraded:", result.Warning)
+	}
+	// The explicit command reindexes even with nothing pending: an earlier run
+	// may have been stopped between the upgrade and the end of its reindex, and
+	// repeating a finished one is cheap.
+	switch {
+	case result.Upgraded:
+		fmt.Println("Store upgraded. Reindexing all enrolled repos.")
+	case !sweep:
+		fmt.Println("Store upgrade: nothing pending. Reindexing all enrolled repos.")
+	}
+
 	db, code := mustOpenDBVerified() // the hourly sweep: doubles as the periodic integrity check
 	if code != 0 {
 		return code

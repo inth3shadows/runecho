@@ -140,7 +140,11 @@ func verifyEdit(edit hookEdit, filePath, sessionID string) verification {
 		// contract at all. This path costs a single store open, only for a
 		// session that named a contract, and leaves the log alone when it
 		// abstains.
-		cw, sc := splitContractOnce(contractWarningFor(filePath, sessionID))
+		warning, err := contractWarningFor(filePath, sessionID)
+		if err != nil {
+			return verification{Bail: bailDegradedStore, Edit: edit, Path: filePath, Lang: guard.LangFor(filePath), Lookup: pendingLookup(err)}
+		}
+		cw, sc := splitContractOnce(warning)
 		return verification{
 			Bail:               bailEmptyInput,
 			Edit:               edit,
@@ -165,7 +169,11 @@ func verifyEdit(edit hookEdit, filePath, sessionID string) verification {
 		// pays for its own store open; every other edit picks it up from
 		// lookupSymbolsFor below. nil (abstain) unless the flag is on AND this
 		// session explicitly activated a contract AND the path fell outside it.
-		cw, sc := splitContractOnce(contractWarningFor(filePath, sessionID))
+		warning, err := contractWarningFor(filePath, sessionID)
+		if err != nil {
+			return verification{Bail: bailDegradedStore, Edit: edit, Path: filePath, Lang: guard.LangFor(filePath), Lookup: pendingLookup(err)}
+		}
+		cw, sc := splitContractOnce(warning)
 		return verification{
 			Bail:               bailUnknownLang,
 			Edit:               edit,
@@ -566,7 +574,11 @@ func verifyEdit(edit hookEdit, filePath, sessionID string) verification {
 			default:
 				var qErrs int
 				if deleted := deletedDefs(lang, oldText, text); len(deleted) > 0 {
-					dangling, qErrs = checkDanglingRefs(filepath.Dir(filePath), filePath, deleted)
+					var pending error
+					dangling, qErrs, pending = checkDanglingRefs(filepath.Dir(filePath), filePath, deleted)
+					if pending != nil {
+						return verification{Bail: bailDegradedStore, Edit: edit, Path: filePath, Lang: lang, Lookup: pendingLookup(pending), RemovedText: removedText}
+					}
 				}
 				danglingResult = classifyResult("dangling", len(dangling) > 0, storeQueryReason(qErrs))
 			}

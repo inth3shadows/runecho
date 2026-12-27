@@ -79,6 +79,7 @@ func tightenStorePerms(path string) {
 // DB wraps a SQLite connection for snapshot storage.
 type DB struct {
 	conn *sql.DB
+	path string
 }
 
 // storeDSN builds the sqlite DSN for the store. _txlock=immediate makes every
@@ -95,6 +96,16 @@ func storeDSN(path string) string { return path + "?_txlock=immediate" }
 
 // Open opens (or creates) the snapshot DB at path, sets pragmas, and migrates schema.
 func Open(path string) (*DB, error) {
+	return openChecked(path, false)
+}
+
+// OpenForBackup is Open for a caller that only copies the store: a pending heavy
+// upgrade is no reason to refuse a backup, so the copy keeps the old version.
+func OpenForBackup(path string) (*DB, error) {
+	return openChecked(path, true)
+}
+
+func openChecked(path string, forBackup bool) (*DB, error) {
 	conn, err := sql.Open("sqlite", storeDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
@@ -103,25 +114,20 @@ func Open(path string) (*DB, error) {
 	// Single writer — avoid "database is locked" on WAL.
 	conn.SetMaxOpenConns(1)
 
-	db := &DB{conn: conn}
+	db := &DB{conn: conn, path: path}
 	if err := db.setPragmas(); err != nil {
 		conn.Close()
 		return nil, err
 	}
-	if err := db.integrityCheck(); err != nil {
+	if err := db.checkIntegrity(path); err != nil {
 		conn.Close()
-		if errors.Is(err, ErrIntegrityFailed) {
-			if werr := os.WriteFile(corruptMarkerPath(path),
-				[]byte(time.Now().UTC().Format(time.RFC3339)+" "+err.Error()+"\n"), 0600); werr != nil {
-				err = fmt.Errorf("%w (and recording it failed: %v)", err, werr)
-			}
-		}
 		return nil, err
 	}
-	// Passed: clear any earlier finding and stamp the pass for NeedsCheck.
-	_ = os.Remove(corruptMarkerPath(path))
-	_ = os.WriteFile(checkedStampPath(path), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0600)
-	if err := db.migrate(); err != nil {
+	err = db.migrate(false)
+	if forBackup && errors.Is(err, ErrUpgradePending) {
+		err = nil
+	}
+	if err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -149,17 +155,40 @@ func OpenFast(path string) (*DB, error) {
 	}
 	conn.SetMaxOpenConns(1)
 
-	db := &DB{conn: conn}
+	db := &DB{conn: conn, path: path}
 	if err := db.setPragmas(); err != nil {
 		conn.Close()
 		return nil, err
 	}
-	if err := db.migrate(); err != nil {
+	if err := db.migrate(false); err != nil {
 		conn.Close()
 		return nil, err
 	}
 	tightenStorePerms(path)
 	return db, nil
+}
+
+// checkIntegrity runs integrityCheck and records the outcome beside the store,
+// for NeedsCheck and CorruptFinding.
+func (db *DB) checkIntegrity(path string) error {
+	if err := db.integrityCheck(); err != nil {
+		if errors.Is(err, ErrIntegrityFailed) {
+			if werr := os.WriteFile(corruptMarkerPath(path),
+				[]byte(time.Now().UTC().Format(time.RFC3339)+" "+err.Error()+"\n"), 0600); werr != nil {
+				err = fmt.Errorf("%w (and recording it failed: %v)", err, werr)
+			}
+			// Whoever finds the damage: once restored, the store must not wait
+			// out a failed upgrade of the damaged one.
+			if state, _ := readUpgrade(path); state.Status == "failed" {
+				_ = writeUpgrade(path, upgradeState{})
+			}
+		}
+		return err
+	}
+	// Passed: clear any earlier finding and stamp the pass for NeedsCheck.
+	_ = os.Remove(corruptMarkerPath(path))
+	_ = os.WriteFile(checkedStampPath(path), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0600)
+	return nil
 }
 
 // integrityCheck runs PRAGMA quick_check (cheaper than integrity_check, sufficient
@@ -283,7 +312,7 @@ func (db *DB) BackupTo(path string) error {
 // deletes to the filesystem. Sibling of BackupTo, which vacuums into a new
 // file; this one has no destination.
 //
-// Deliberately opt-in and never automatic. A full VACUUM rewrites every live
+// Outside a heavy upgrade this is opt-in. A full VACUUM rewrites every live
 // page — order of minutes on a multi-gigabyte store — and needs free disk
 // roughly twice the file: a temporary rebuild plus, in WAL mode, a full copy in
 // the -wal until TruncateWAL runs. Putting it in the hourly job would add that spike
@@ -386,25 +415,41 @@ var migrations = []migration{
 	migrateV9, // 8 → 9: contracts table — the active edit-scope binding per session
 }
 
+// Keyed by destination version. No step through V9 needs the gate.
+var heavy = map[int]bool{}
+
 // SchemaVersion is the latest schema version this binary understands.
 var SchemaVersion = len(migrations)
 
-func (db *DB) migrate() error {
+func (db *DB) version() (int, error) {
 	var current int
 	if err := db.conn.QueryRow("PRAGMA user_version").Scan(&current); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
+		return 0, fmt.Errorf("read user_version: %w", err)
 	}
 	if current > len(migrations) {
-		return newerSchemaErr(current)
+		return 0, newerSchemaErr(current)
 	}
 	// A negative user_version can only come from a tampered or corrupt store;
 	// without this guard it would index migrations[-1] below and panic every
 	// opener (guard hook, MCP server, CLI) instead of failing with a message.
 	if current < 0 {
-		return fmt.Errorf("invalid schema version %d (corrupt or tampered store)", current)
+		return 0, fmt.Errorf("invalid schema version %d (corrupt or tampered store)", current)
 	}
 
+	return current, nil
+}
+
+func (db *DB) migrate(upgrading bool) error {
+	current, err := db.version()
+	if err != nil {
+		return err
+	}
 	for current < len(migrations) {
+		if !upgrading && heavy[current+1] {
+			if err := checkHeavyStep(db.conn, db.path); err != nil {
+				return err
+			}
+		}
 		// Begin() emits BEGIN IMMEDIATE (the store DSN sets _txlock=immediate), so
 		// the write lock is taken up front — waiting up to busy_timeout for a peer —
 		// rather than lazily on first write. Two processes both at vN would
@@ -438,6 +483,13 @@ func (db *DB) migrate() error {
 			tx.Rollback()
 			current = locked
 			continue
+		}
+		// A writer could have inserted the first file between the fast check and BEGIN.
+		if !upgrading && heavy[current+1] {
+			if err := checkHeavyStep(tx, db.path); err != nil {
+				tx.Rollback()
+				return err
+			}
 		}
 		if err := migrations[current](tx); err != nil {
 			tx.Rollback()

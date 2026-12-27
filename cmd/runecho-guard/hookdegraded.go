@@ -65,6 +65,8 @@ func answerDegradedStore(out io.Writer, res lookupResult, edit hookEdit, filePat
 	// store row was resolved at all — so a switch, not two ifs.
 	var advisory string
 	switch {
+	case res.UpgradePending:
+		advisory = res.Warn
 	case res.NoRepo:
 		// #392: the unenrolled arm is silent except for ONE notice per repo,
 		// naming the repo that is going unguarded. Computed HERE, before the
@@ -83,9 +85,9 @@ func answerDegradedStore(out io.Writer, res lookupResult, edit hookEdit, filePat
 	}
 	switch {
 	case res.Warn != "":
-		// Schema-newer: already loud regardless of strict — surfaced always.
+		// Schema and upgrade advisories apply even outside strict mode.
 		hookDeferContext(out, res.Warn)
-		logDecision(noteContractSuppressed(decisionRecord{Mode: "hook", Repo: res.RepoName, File: filePath, Lang: string(lang), Decision: "defer", Reason: "schema-newer"}, res.ContractSuppressed))
+		logDecision(noteContractSuppressed(decisionRecord{Mode: "hook", Repo: res.RepoName, File: filePath, Lang: string(lang), Decision: "defer", Reason: degradedReasonFor(res)}, res.ContractSuppressed))
 	case res.NoRepo:
 		// Not enrolled — silent skip; strict does not change this. The one
 		// exception is the first edit in a given repo, which carries the
@@ -137,7 +139,8 @@ func storeFreeChecks(res lookupResult, edit hookEdit, filePath string, lang guar
 	// the trade this gate exists to refuse — the alternative considered was
 	// hoisting readFileLines above the store gate unconditionally.
 	//
-	// res.Warn is excluded deliberately. Schema-newer means this binary cannot
+	schemaNewer := res.Warn != "" && !res.UpgradePending
+	// Schema skew is excluded deliberately. Schema-newer means this binary cannot
 	// read the store at all, and that advisory is surfaced ALWAYS, strict or
 	// not, because the fix is "reinstall" and nothing else the guard says
 	// matters until it happens. An ask returns before the switch below, so
@@ -146,7 +149,7 @@ func storeFreeChecks(res lookupResult, edit hookEdit, filePath string, lang guar
 	// "schema-newer" — deleting the exact signal #207's gv stamp exists to
 	// preserve. The other two degraded arms lose nothing: NoRepo's own advisory
 	// and the strict store-degraded one both ride along on the ask.
-	if res.Warn == "" && callShapeEnabled() && lang == guard.LangPython {
+	if !schemaNewer && callShapeEnabled() && lang == guard.LangPython {
 		// Same construction as the enrolled path. Duplicated rather than hoisted
 		// because the two are mutually exclusive — this branch returns — so
 		// hoisting would charge every ENROLLED edit for a read it already does
@@ -174,7 +177,7 @@ func storeFreeChecks(res lookupResult, edit hookEdit, filePath string, lang guar
 	// No suppressAlreadyReported call here, deliberately: guard.Run never ran
 	// on this path (that IS the degraded state), so there are no additive
 	// findings for a lint finding to duplicate.
-	if res.Warn == "" && lintEnabled() && edit.ToolName == "Write" && lang == guard.LangPython {
+	if !schemaNewer && lintEnabled() && edit.ToolName == "Write" && lang == guard.LangPython {
 		if _, err := exec.LookPath("ruff"); err == nil {
 			// The abstain reason is CAPTURED now (#394), not discarded. The hook
 			// still has nowhere to put it — a degraded-store ask carries no
@@ -184,11 +187,11 @@ func storeFreeChecks(res lookupResult, edit hookEdit, filePath string, lang guar
 		}
 	}
 	callShapeResult := CheckResult{Check: "call-shape", Verdict: VerdictSkipped}
-	if res.Warn == "" && callShapeEnabled() && lang == guard.LangPython {
+	if !schemaNewer && callShapeEnabled() && lang == guard.LangPython {
 		callShapeResult = classifyResult("call-shape", len(degradedShapes) > 0, shapeReason)
 	}
 	lintResult := CheckResult{Check: "lint", Verdict: VerdictSkipped}
-	if res.Warn == "" && lintEnabled() && edit.ToolName == "Write" && lang == guard.LangPython {
+	if !schemaNewer && lintEnabled() && edit.ToolName == "Write" && lang == guard.LangPython {
 		lintResult = classifyResult("lint", len(degradedLint) > 0, lintReason)
 	}
 	return degradedShapes, degradedLint, []CheckResult{callShapeResult, lintResult}

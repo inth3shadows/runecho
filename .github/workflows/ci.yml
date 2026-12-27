@@ -98,6 +98,10 @@ jobs:
         run: bash .github/scripts/check-skips.sh test.log .github/expected-skips.txt
       - name: Installer syntax
         run: bash -n install.sh
+      # Builds the three binaries with a fake heavy migration and checks what
+      # each one says and does while that upgrade is pending (#441).
+      - name: Pending store upgrade, every caller
+        run: bash internal/snapshot/upgrade_sites_test.sh
       # The skip gate decides whether every PR goes red, so its own behaviour
       # needs pinning. Self-contained and ~1s: synthetic logs in a temp dir, no
       # dependency on the run it sits beside. Mutation-scored — six deliberate

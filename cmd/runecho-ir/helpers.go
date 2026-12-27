@@ -40,7 +40,7 @@ func mustOpenDB() (*snapshot.DB, int) {
 			return nil, fmt.Errorf("%w — restore %s from a backup (default: %s), then re-run; the first passing command clears this",
 				err, path, snapshot.DefaultBackupPath(path))
 		}
-		if _, recorded := snapshot.CorruptFinding(path); err != nil && !recorded && !errors.Is(err, snapshot.ErrSchemaNewer) {
+		if _, recorded := snapshot.CorruptFinding(path); err != nil && !recorded && !errors.Is(err, snapshot.ErrSchemaNewer) && !errors.Is(err, snapshot.ErrUpgradePending) {
 			// The check could not run (a lock, an I/O hiccup) on a store with
 			// no recorded damage: that says nothing about it, so don't fail the
 			// command. With damage recorded, fail rather than write into it.

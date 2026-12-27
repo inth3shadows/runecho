@@ -480,7 +480,7 @@ func rawHookBody(t *testing.T, c hookCase, editedAbs string) string {
 // the fixture enrolled nothing, so any downstream silence would be vacuous.
 func probeDefsCount(t *testing.T, editedAbs, sym string) int {
 	t.Helper()
-	db, snapID, _, ok, _ := openLatestSnapshot(filepath.Dir(editedAbs), editedAbs)
+	db, snapID, _, ok, _, _ := openLatestSnapshot(filepath.Dir(editedAbs), editedAbs)
 	if !ok {
 		t.Fatalf("probe: store/snapshot not resolvable for %s — enrollment did not take", editedAbs)
 	}
@@ -499,7 +499,7 @@ func probeDefsCount(t *testing.T, editedAbs, sym string) int {
 // silence would then be vacuous.
 func probeRefsCount(t *testing.T, editedAbs, sym string) int {
 	t.Helper()
-	db, snapID, _, ok, _ := openLatestSnapshot(filepath.Dir(editedAbs), editedAbs)
+	db, snapID, _, ok, _, _ := openLatestSnapshot(filepath.Dir(editedAbs), editedAbs)
 	if !ok {
 		t.Fatalf("probe: store/snapshot not resolvable for %s — enrollment did not take", editedAbs)
 	}

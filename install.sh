@@ -272,6 +272,11 @@ if [ "$INSTALL_PRE_PUSH" -eq 1 ]; then
   echo "  existing tag (see issue #51). Only relevant if you cut releases here."
 fi
 
+if [[ ! -f "$HOME/Library/LaunchAgents/com.runecho.reindex.plist" ]] &&
+   ! crontab -l 2>/dev/null | grep 'repo reindex .*--all.*# runecho' >/dev/null; then
+  echo "Without the hourly reindex job, store upgrades require runecho-ir store upgrade."
+fi
+
 cat <<EOF
 
 Quick start:

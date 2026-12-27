@@ -147,17 +147,17 @@ func (cw *contractWarning) section() string {
 //     the globs say nothing about it, so neither does this check.
 //
 // Only after all of those does a path get matched against the globs.
-func contractWarningFor(filePath, sessionID string) *contractWarning {
+func contractWarningFor(filePath, sessionID string) (*contractWarning, error) {
 	if !contractEnabled() || sessionID == "" {
-		return nil
+		return nil, nil
 	}
 	storeDir, err := runechoDir()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	dbPath := filepath.Join(storeDir, "history.db")
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil
+		return nil, nil
 	}
 	// OpenFast skips the on-open integrity scan, as everywhere else on this hot
 	// path. This standalone open is used ONLY where the symbol pipeline never
@@ -167,16 +167,19 @@ func contractWarningFor(filePath, sessionID string) *contractWarning {
 	// edit reaches this check through contractWarningWith on the open
 	// lookupSymbolsFor already makes.
 	db, err := snapshot.OpenFast(dbPath)
+	if errors.Is(err, snapshot.ErrUpgradePending) {
+		return nil, err
+	}
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer db.Close()
 
 	repo, _, ok := db.ResolveRepo(lookupDir(filePath))
 	if !ok {
-		return nil
+		return nil, nil
 	}
-	return contractWarningWith(db, repo.ID, repo.Name, filePath, sessionID)
+	return contractWarningWith(db, repo.ID, repo.Name, filePath, sessionID), nil
 }
 
 // contractWarningWith is the half of contractWarningFor that needs an open

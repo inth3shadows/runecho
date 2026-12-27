@@ -30,12 +30,13 @@ const (
 type Result string
 
 const (
-	Built    Result = "built"
-	NotDue   Result = "not-due" // running elsewhere, already current, or cooling down
-	Busy     Result = "busy"    // Reindex only: running elsewhere
-	RootGone Result = "root-gone"
-	Failed   Result = "failed"
-	TooBig   Result = "too-big"
+	Built          Result = "built"
+	NotDue         Result = "not-due" // running elsewhere, already current, or cooling down
+	Busy           Result = "busy"    // Reindex only: running elsewhere
+	RootGone       Result = "root-gone"
+	Failed         Result = "failed"
+	UpgradePending Result = "upgrade-pending"
+	TooBig         Result = "too-big"
 )
 
 // Options names the root to build and the enrollment it belongs to.
@@ -91,6 +92,9 @@ func run(o Options, reindex bool) (Result, string) {
 		return RootGone, err.Error()
 	}
 	if b.repo, err = b.enrollment(); err != nil {
+		if errors.Is(err, snapshot.ErrUpgradePending) {
+			return UpgradePending, err.Error()
+		}
 		return Failed, err.Error()
 	}
 	if err := os.MkdirAll(filepath.Dir(statePath(o.StoreDir, o.Root)), 0o700); err != nil {
@@ -248,6 +252,9 @@ func (b *builder) finish(x *ir.IR) (next *ir.IR, result Result, detail string) {
 	// write-ahead log back.
 	db, err := b.openStore()
 	if err != nil {
+		if errors.Is(err, snapshot.ErrUpgradePending) {
+			return x, UpgradePending, err.Error()
+		}
 		return x, Failed, "store: " + err.Error()
 	}
 	defer db.Close()

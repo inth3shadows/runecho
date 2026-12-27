@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -108,39 +109,42 @@ func defSet(lang guard.Lang, text string) map[string]struct{} {
 // yet). The callers fold a true degraded into their queryErrs count, so a transient
 // sqlite/disk error — or a schema-newer store — during an E1 check surfaces as a
 // degraded advisory under strict mode instead of reading as a clean pass.
-func openLatestSnapshot(dir, filePath string) (db *snapshot.DB, snapID int64, self string, ok, degraded bool) {
+func openLatestSnapshot(dir, filePath string) (db *snapshot.DB, snapID int64, self string, ok, degraded bool, pending error) {
 	storeDir, err := runechoDir()
 	if err != nil {
-		return nil, 0, "", false, false // runecho not configured here — nothing to check
+		return nil, 0, "", false, false, nil // runecho not configured here — nothing to check
 	}
 	dbPath := filepath.Join(storeDir, "history.db")
 	if _, err := os.Stat(dbPath); err != nil {
-		return nil, 0, "", false, false // store never created — nothing to check
+		return nil, 0, "", false, false, nil // store never created — nothing to check
 	}
 	// OpenFast skips the on-open integrity scan — this fires only on
 	// deletion/definition edits, but still on a latency-sensitive path;
 	// integrity is the writer's job.
 	db, err = snapshot.OpenFast(dbPath)
+	if errors.Is(err, snapshot.ErrUpgradePending) {
+		return nil, 0, "", false, true, err
+	}
 	if err != nil {
 		// Store exists but won't open (corruption, lock, or ErrSchemaNewer): a real
 		// failure to check, not an absence of anything to check — count as degraded.
-		return nil, 0, "", false, true
+		return nil, 0, "", false, true, nil
 	}
 	repo, _, resolved := db.ResolveRepo(dir)
 	if !resolved {
 		db.Close()
-		return nil, 0, "", false, false // repo unenrolled — nothing to check
+		return nil, 0, "", false, false, nil // repo unenrolled — nothing to check
 	}
 	snaps, err := db.List(repo.ID, 1)
 	if err != nil {
 		db.Close()
-		return nil, 0, "", false, true // store query failed — could not check
+		return nil, 0, "", false, true, nil // store query failed — could not check
 	}
 	if len(snaps) == 0 {
 		db.Close()
-		return nil, 0, "", false, false // no snapshot yet — nothing to check
+		return nil, 0, "", false, false, nil // no snapshot yet — nothing to check
 	}
-	return db, snaps[0].ID, repoRelPath(filePath), true, false
+	return db, snaps[0].ID, repoRelPath(filePath), true, false, nil
 }
 
 // checkDanglingRefs returns one warning per deleted def that is still referenced
@@ -157,19 +161,19 @@ func openLatestSnapshot(dir, filePath string) (db *snapshot.DB, snapID int64, se
 // must not read a zero-warning result as a definitive clean pass when queryErrs > 0
 // (the hook surfaces that under strict mode as an advisory instead of staying silent
 // — a transient store error, or a schema-newer store, must not look clean).
-func checkDanglingRefs(dir, filePath string, deleted []string) (warns []danglingWarning, queryErrs int) {
+func checkDanglingRefs(dir, filePath string, deleted []string) (warns []danglingWarning, queryErrs int, pending error) {
 	if len(deleted) == 0 {
-		return nil, 0
+		return nil, 0, nil
 	}
-	db, snapID, self, ok, degraded := openLatestSnapshot(dir, filePath)
+	db, snapID, self, ok, degraded, pending := openLatestSnapshot(dir, filePath)
 	if !ok {
 		if degraded {
 			// Store-level failure (unreadable store, failed List, schema-newer):
 			// the check could not run at all — count it so zero warnings does not
 			// read as a clean pass (#138), mirroring the per-symbol queryErrs below.
-			return nil, 1
+			return nil, 1, pending
 		}
-		return nil, 0
+		return nil, 0, nil
 	}
 	defer db.Close()
 
@@ -187,7 +191,7 @@ func checkDanglingRefs(dir, filePath string, deleted []string) (warns []dangling
 			warns = append(warns, danglingWarning{Symbol: d, Referrers: others})
 		}
 	}
-	return warns, queryErrs
+	return warns, queryErrs, nil
 }
 
 // repoRelPath renders filePath in the same form the refs index stores file paths

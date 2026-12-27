@@ -455,6 +455,18 @@ enrolled repos to catch missed edits. With nothing pending it only reindexes.
 The hourly job waits 24 hours after a failed attempt. Run `runecho-ir doctor`
 for the error and retry time.
 
+### Check the history database
+
+Snapshots share what they have in common. To check that shared data:
+
+```bash
+runecho-ir store verify
+```
+
+If it reports damage, `runecho-ir store verify --repair` deletes the snapshots
+that use the damaged data. That history is lost, so run `runecho-ir backup`
+first, and `runecho-ir repo reindex --all` afterwards.
+
 ## Install the Commit-Time Guard
 
 If you want protection at `git commit` time as well, run this from the target

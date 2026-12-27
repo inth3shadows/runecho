@@ -19,7 +19,7 @@ func upgradeFixture(t *testing.T, step migration) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.conn.Exec("INSERT INTO snapshots VALUES(1,'','','','','',NULL); INSERT INTO files(snapshot_id,path,content_hash) VALUES(1,'keep','hash')")
+	_, err = db.conn.Exec("INSERT INTO snapshots VALUES(1,'','','','','',NULL); INSERT OR IGNORE INTO contents VALUES(1,x'00',0,0); INSERT INTO files(snapshot_id,path,content_hash,content_id) VALUES(1,'keep','hash',1)")
 	db.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -664,7 +664,7 @@ func TestHeavyGateRecheckedUnderLock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := OpenFast(path); done <- err }()
 	time.Sleep(500 * time.Millisecond) // long enough to pass the first check and wait
-	if _, err := tx.Exec("INSERT INTO files(snapshot_id,path,content_hash) VALUES(1,'keep','hash')"); err != nil {
+	if _, err := tx.Exec("INSERT OR IGNORE INTO contents VALUES(1,x'00',0,0); INSERT INTO files(snapshot_id,path,content_hash,content_id) VALUES(1,'keep','hash',1)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -940,7 +940,7 @@ func TestUpgradeNeverLosesHistory(t *testing.T) {
 				if err := db.BackupTo(older); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.conn.Exec("INSERT INTO files(snapshot_id,path,content_hash) VALUES(1,'newest','hash')"); err != nil {
+				if _, err := db.conn.Exec("INSERT OR IGNORE INTO contents VALUES(1,x'00',0,0); INSERT INTO files(snapshot_id,path,content_hash,content_id) VALUES(1,'newest','hash',1)"); err != nil {
 					t.Fatal(err)
 				}
 				db.Close()

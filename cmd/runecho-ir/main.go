@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/inth3shadows/runecho/internal/version"
@@ -81,11 +82,16 @@ func run() int {
 		case "repo":
 			return runRepo(os.Args[2:])
 		case "store":
-			if len(os.Args) != 3 || os.Args[2] != "upgrade" {
-				fmt.Fprintln(os.Stderr, "Usage: runecho-ir store upgrade")
-				return ExitError
+			switch args := os.Args[2:]; {
+			case slices.Equal(args, []string{"upgrade"}):
+				return runStoreUpgrade(false, false, 0)
+			case slices.Equal(args, []string{"verify"}):
+				return runStoreVerify(false)
+			case slices.Equal(args, []string{"verify", "--repair"}):
+				return runStoreVerify(true)
 			}
-			return runStoreUpgrade(false, false, 0)
+			fmt.Fprintln(os.Stderr, "Usage: runecho-ir store upgrade | verify [--repair]")
+			return ExitError
 		case "backup":
 			return runBackup(os.Args[2:])
 		case "install":
@@ -139,6 +145,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "       runecho-ir freshen <git-common-dir>   (scheduled by install --periodic)")
 	fmt.Fprintln(os.Stderr, "       runecho-ir doctor [--json] [--strict] [root]")
 	fmt.Fprintln(os.Stderr, "       runecho-ir store upgrade                    # upgrade and reindex all enrolled repos")
+	fmt.Fprintln(os.Stderr, "       runecho-ir store verify [--repair]          # recompute what snapshots share; delete those using a damaged row")
 	fmt.Fprintln(os.Stderr, "       runecho-ir backup [dest.db]")
 	fmt.Fprintln(os.Stderr, "       runecho-ir truth-trail [--since=session-start] [--session=<id>] [--text=<file>] [root]")
 	fmt.Fprintln(os.Stderr, "       runecho-ir validate-claims --text=<file> [--ir=<path>]")

@@ -1,6 +1,7 @@
 package snapshot
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -85,12 +86,14 @@ func (db *DB) RollAutoSnapshot(repoID int64, sessionID, root string, irData *ir.
 			return 0, fmt.Errorf("move unchanged file %q: %w", path, err)
 		}
 	}
+	// Insert before deleting: a comment edit changes a file but not its contents
+	// row, which the delete would otherwise drop just before it is needed.
+	if err := insertFilesTx(tx, id, irData, kept); err != nil {
+		return 0, err
+	}
 	// Whatever was not moved is out of date and goes with its snapshot.
 	if err := deleteSnapshotsTx(tx, `s.repo_id = ? AND s.label = ? AND s.id <> ?`, repoID, autoSnapshotLabel, id); err != nil {
 		return 0, fmt.Errorf("delete previous auto snapshots for repo %d: %w", repoID, err)
-	}
-	if err := insertFilesTx(tx, id, irData, kept); err != nil {
-		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit roll: %w", err)
@@ -99,13 +102,14 @@ func (db *DB) RollAutoSnapshot(repoID int64, sessionID, root string, irData *ir.
 }
 
 // matchingFilesTx returns path -> files.id for the files stored under snapshotID
-// that are exactly what irData holds. Symbols and refs are compared as well as
-// the content hash: two worktrees can hold the same file read by different
-// RunEcho releases, and the store must follow the index it is given. They are
-// read per file, so files whose hash already differs cost nothing.
+// that are exactly what irData holds. The symbols and refs are compared, through
+// their digest, as well as the content hash: two worktrees can hold the same file
+// read by different RunEcho releases, and the store must follow the index it is
+// given.
 func matchingFilesTx(tx *sql.Tx, snapshotID int64, irData *ir.IR) (map[string]int64, error) {
 	kept := map[string]int64{}
-	rows, err := tx.Query(`SELECT id, path, content_hash FROM files WHERE snapshot_id = ?`, snapshotID)
+	rows, err := tx.Query(`SELECT f.id, f.path, f.content_hash, c.digest
+		FROM files f JOIN contents c ON c.id = f.content_id WHERE f.snapshot_id = ?`, snapshotID)
 	if err != nil {
 		return nil, fmt.Errorf("read stored files: %w", err)
 	}
@@ -113,70 +117,22 @@ func matchingFilesTx(tx *sql.Tx, snapshotID int64, irData *ir.IR) (map[string]in
 	for rows.Next() {
 		var id int64
 		var path, hash string
-		if err := rows.Scan(&id, &path, &hash); err != nil {
+		var digest []byte
+		if err := rows.Scan(&id, &path, &hash, &digest); err != nil {
 			return nil, fmt.Errorf("scan stored file: %w", err)
 		}
-		if file, ok := irData.Files[path]; ok && file.Hash == hash {
+		file, ok := irData.Files[path]
+		if !ok || file.Hash != hash {
+			continue
+		}
+		if want := digestContent(file.Symbols, uniqueRefs(file.Refs)); bytes.Equal(want[:], digest) {
 			kept[path] = id
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read stored files: %w", err)
 	}
-
-	symStmt, err := tx.Prepare(`SELECT name, kind, sig_hash FROM symbols WHERE file_id = ? ORDER BY id`)
-	if err != nil {
-		return nil, fmt.Errorf("prepare symbol read: %w", err)
-	}
-	defer symStmt.Close()
-	refStmt, err := tx.Prepare(`SELECT name FROM refs WHERE file_id = ? ORDER BY id`)
-	if err != nil {
-		return nil, fmt.Errorf("prepare ref read: %w", err)
-	}
-	defer refStmt.Close()
-	for path, id := range kept {
-		file := irData.Files[path]
-		same, err := rowsMatch(symStmt, id, 3, len(file.Symbols), func(i int, row []string) bool {
-			s := file.Symbols[i]
-			return row[0] == s.Name && row[1] == s.Kind && row[2] == s.Hash
-		})
-		if err == nil && same {
-			same, err = rowsMatch(refStmt, id, 1, len(file.Refs), func(i int, row []string) bool {
-				return row[0] == file.Refs[i]
-			})
-		}
-		if err != nil {
-			return nil, fmt.Errorf("compare stored file %q: %w", path, err)
-		}
-		if !same {
-			delete(kept, path)
-		}
-	}
 	return kept, nil
-}
-
-// rowsMatch reports whether stmt returns exactly n rows of cols text columns for
-// id, each accepted by eq.
-func rowsMatch(stmt *sql.Stmt, id int64, cols, n int, eq func(i int, row []string) bool) (bool, error) {
-	rows, err := stmt.Query(id)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	row, dest := make([]string, cols), make([]any, cols)
-	for i := range row {
-		dest[i] = &row[i]
-	}
-	i := 0
-	for ; rows.Next(); i++ {
-		if err := rows.Scan(dest...); err != nil {
-			return false, err
-		}
-		if i == n || !eq(i, row) {
-			return false, nil
-		}
-	}
-	return i == n, rows.Err()
 }
 
 // ReindexLabel is the label the reindex path (the hourly job and the
@@ -188,7 +144,7 @@ const ReindexLabel = "reindex"
 // SaveReindexSnapshot persists a "reindex" snapshot, or — when irData.RootHash
 // already matches the repo's newest "reindex" snapshot — advances that existing
 // row's timestamp instead of writing a byte-identical copy of the whole
-// files/symbols/refs tree. Returns the resulting snapshot ID and whether a full
+// list of files. Returns the resulting snapshot ID and whether a full
 // write happened (false = touched an existing row).
 //
 // Why this exists: the hourly `repo reindex --all` job wrote a fresh snapshot
@@ -291,8 +247,8 @@ func insertSnapshotTx(tx *sql.Tx, repoID int64, sessionID, label, root, rootHash
 	return snapshotID, nil
 }
 
-// insertFilesTx writes irData's files, with their symbols and refs, under
-// snapshotID, leaving out the paths in skip.
+// insertFilesTx writes irData's files under snapshotID, leaving out the paths in
+// skip. Contents the store already holds are pointed at, not written again.
 func insertFilesTx(tx *sql.Tx, snapshotID int64, irData *ir.IR, skip map[string]int64) error {
 	// Sort paths for determinism.
 	paths := make([]string, 0, len(irData.Files))
@@ -303,56 +259,30 @@ func insertFilesTx(tx *sql.Tx, snapshotID int64, irData *ir.IR, skip map[string]
 	}
 	sort.Strings(paths)
 
-	// Prepare the per-row inserts once — thousands of rows go through these
-	// per snapshot, and re-parsing the SQL per Exec is pure waste.
-	fileStmt, err := tx.Prepare(`INSERT INTO files (snapshot_id, path, content_hash) VALUES (?, ?, ?)`)
+	fileStmt, err := tx.Prepare(`INSERT INTO files (snapshot_id, path, content_hash, content_id) VALUES (?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("prepare file insert: %w", err)
 	}
 	defer fileStmt.Close()
-	symStmt, err := tx.Prepare(`INSERT INTO symbols (file_id, name, kind, sig_hash) VALUES (?, ?, ?, ?)`)
+	contents, err := newContentWriter(tx)
 	if err != nil {
-		return fmt.Errorf("prepare symbol insert: %w", err)
+		return err
 	}
-	defer symStmt.Close()
-	// OR IGNORE backstops the (file_id, name) unique index (schema V7); the
-	// generator already dedupes per file.
-	refStmt, err := tx.Prepare(`INSERT OR IGNORE INTO refs (file_id, name) VALUES (?, ?)`)
-	if err != nil {
-		return fmt.Errorf("prepare ref insert: %w", err)
-	}
-	defer refStmt.Close()
+	defer contents.Close()
 
 	for _, path := range paths {
 		file := irData.Files[path]
-		fRes, err := fileStmt.Exec(snapshotID, path, file.Hash)
+		// FileIR.Symbols is the canonical, pre-correlated set. Refs have their own
+		// table (see migrateV6), so they never leak into symbol loaders or
+		// structural diffs.
+		contentID, err := contents.id(file.Symbols, file.Refs)
 		if err != nil {
+			return fmt.Errorf("store content of %q: %w", path, err)
+		}
+		if _, err := fileStmt.Exec(snapshotID, path, file.Hash, contentID); err != nil {
 			return fmt.Errorf("insert file %q: %w", path, err)
 		}
-		fileID, err := fRes.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("last insert id for file: %w", err)
-		}
-
-		// Insert symbols (functions, classes, exports, imports). sig_hash is the
-		// per-symbol body hash (empty unless the parser produced one — only
-		// AST-extracted functions/methods carry it today). FileIR.Symbols is the
-		// canonical, pre-correlated set, so no kind:name lookup is needed.
-		for _, sym := range file.Symbols {
-			if _, err := symStmt.Exec(fileID, sym.Name, sym.Kind, sym.Hash); err != nil {
-				return fmt.Errorf("insert symbol %q: %w", sym.Name, err)
-			}
-		}
-
-		// Refs live in their own table (see migrateV6) so they never leak into
-		// symbol loaders or structural diffs.
-		for _, name := range file.Refs {
-			if _, err := refStmt.Exec(fileID, name); err != nil {
-				return fmt.Errorf("insert ref %q: %w", name, err)
-			}
-		}
 	}
-
 	return nil
 }
 
@@ -394,10 +324,12 @@ func (db *DB) GetLatestByLabelSession(repoID int64, label, sessionID string) (*S
 // snapshots (no refs rows were stored). The answer is deterministic: it derives
 // from the stored IR, not from any live scan.
 func (db *DB) RefsToName(snapshotID int64, name string) ([]string, error) {
-	// No DISTINCT needed: (file_id, name) is unique by schema (V7).
+	// No DISTINCT needed: (content_id, name) is unique by schema (V7, V10).
 	rows, err := db.conn.Query(
-		`SELECT f.path FROM refs r
-		 JOIN files f ON r.file_id = f.id
+		// CROSS JOIN makes SQLite start from the name. It would otherwise go through
+		// every file of the snapshot, which takes 2 ms on a large one.
+		`SELECT f.path FROM content_refs r
+		 CROSS JOIN files f ON f.content_id = r.content_id
 		 WHERE f.snapshot_id = ? AND r.name = ?
 		 ORDER BY f.path`,
 		snapshotID, name,
@@ -421,7 +353,7 @@ func (db *DB) RefsToName(snapshotID int64, name string) ([]string, error) {
 // DefsOfName returns the sorted, de-duplicated file paths in snapshot
 // snapshotID whose indexed symbols include a definition named name — "who
 // else defines X" as of that snapshot. The mirror of RefsToName ("who calls
-// X"), against the symbols table instead of refs.
+// X"), against content_symbols instead of content_refs.
 //
 // kind IN ('function','class') — narrower than "not import" — is deliberate,
 // not just import-exclusion: an "export" row can be a genuine value binding
@@ -440,14 +372,14 @@ func (db *DB) RefsToName(snapshotID int64, name string) ([]string, error) {
 // than functions/types do.
 //
 // DISTINCT is required here (unlike RefsToName, which relies on the V7
-// (file_id,name) unique index on refs): symbols carries no such uniqueness —
+// (content_id,name) unique index): content_symbols has no such uniqueness —
 // a single file can have two rows for the same name under different kinds
 // (an exported TS interface/type/enum lands in both "class" and "export", see
 // internal/parser/js.go), so an unfiltered join would double-count that file.
 func (db *DB) DefsOfName(snapshotID int64, name string) ([]string, error) {
 	rows, err := db.conn.Query(
-		`SELECT DISTINCT f.path FROM symbols s
-		 JOIN files f ON s.file_id = f.id
+		`SELECT DISTINCT f.path FROM content_symbols s
+		 JOIN files f ON f.content_id = s.content_id
 		 WHERE f.snapshot_id = ? AND s.name = ? AND s.kind IN ('function', 'class')
 		 ORDER BY f.path`,
 		snapshotID, name,
@@ -533,8 +465,8 @@ func (db *DB) loadFilesBySnapshot(snapshotID int64) (map[string]string, error) {
 func (db *DB) loadSymbolsBySnapshot(snapshotID int64) (map[string][]SymbolDelta, error) {
 	rows, err := db.conn.Query(
 		`SELECT f.path, s.name, s.kind, s.sig_hash
-		 FROM symbols s
-		 JOIN files f ON f.id = s.file_id
+		 FROM files f
+		 JOIN content_symbols s ON s.content_id = f.content_id
 		 WHERE f.snapshot_id = ?
 		 ORDER BY f.path, s.kind, s.name`,
 		snapshotID,

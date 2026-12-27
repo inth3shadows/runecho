@@ -444,7 +444,7 @@ func doReindex(db *snapshot.DB, repo *snapshot.Repo, mode reindexMode) int {
 			return
 		}
 		// Dedup: an unchanged tree touches the existing snapshot's timestamp
-		// instead of writing an identical copy of every file/symbol/ref row
+		// instead of writing an identical copy of every files row
 		// (#351). TouchRepo below still runs either way — see its comment.
 		id, wrote, err := db.SaveReindexSnapshot(repo.ID, "", srcRoot, irData)
 		if err != nil {

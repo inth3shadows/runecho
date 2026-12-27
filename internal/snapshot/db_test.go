@@ -268,7 +268,7 @@ func TestPurgeRepo(t *testing.T) {
 	// No orphaned files/symbols left behind.
 	var files, syms int
 	db.conn.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&files)
-	db.conn.QueryRow(`SELECT COUNT(*) FROM symbols`).Scan(&syms)
+	db.conn.QueryRow(`SELECT COUNT(*) FROM content_symbols`).Scan(&syms)
 	// beta still has exactly its 1 file + 1 symbol.
 	if files != 1 || syms != 1 {
 		t.Fatalf("orphans after purge: files=%d symbols=%d (want 1,1 for beta)", files, syms)
@@ -440,8 +440,8 @@ func TestSaveSnapshot_RefsToName(t *testing.T) {
 	id, _ := db.EnrollRepo("r", "/tmp/r", "", 0)
 
 	irData := &ir.IR{Version: ir.IRVersion, RootHash: "h", Files: map[string]ir.FileIR{
-		// Duplicate "DoThing" in a.go: the (file_id, name) unique index (V7) +
-		// INSERT OR IGNORE must collapse it to one row, not error or double-count.
+		// Duplicate "DoThing" in a.go: (content_id, name) is unique, so it must
+		// collapse to one row, not error or double-count.
 		"a.go": {Hash: "h1", Refs: []string{"DoThing", "DoThing"}},
 		"b.go": {Hash: "h2", Refs: []string{"DoThing", "Other"}},
 		"c.go": {Hash: "h3"},
@@ -469,7 +469,7 @@ func TestSaveSnapshot_RefsToName(t *testing.T) {
 		t.Fatalf("PurgeRepo: %v", err)
 	}
 	var n int
-	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM refs`).Scan(&n); err != nil || n != 0 {
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM content_refs`).Scan(&n); err != nil || n != 0 {
 		t.Errorf("refs rows after purge = %d (err=%v), want 0", n, err)
 	}
 }

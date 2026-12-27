@@ -255,6 +255,25 @@ still answers 2025-06-18 to a client asking for 2026-07-28.
 A `diff` with explicit `a`/`b` rejects snapshot ids that belong to a different
 repo — diffs never cross repo boundaries.
 
+**Store upgrades and a running server.** A server lives for a whole session, so
+every tool call compares the store's schema version with the server's own,
+before and after the tool runs:
+
+- **Upgrade pending:** the server still starts. Every tool answers `isError`
+  with the upgrade advice, and each call opens the store again, so the first one
+  after the upgrade works without a restart.
+- **Store newer than the server:** every tool, `health` included, answers
+  `isError` with "restart runecho-mcp". The binary on disk is usually already
+  new enough. A server *started* against a newer store exits instead.
+- **Store missing, empty or older:** only startup creates or migrates a store.
+  After that the server never writes to it: a call that has to open the store
+  again reports what is wrong with it.
+- **Restoring a backup:** stop every server first, and delete `history.db-wal` and
+  `history.db-shm` before you copy the backup in; SQLite would replay a leftover
+  WAL into it. A server with the store open does not notice a copy put in place
+  with `cp` or `mv`, and its own WAL can damage that copy. It does notice a
+  restore written through SQLite itself.
+
 ## The Guard (`runecho-guard`)
 
 The guard validates *new* code against the enrolled repo's indexed symbols and
@@ -748,6 +767,7 @@ apply light steps and can run any step when `files` is absent or empty.
 With indexed files, they stop at the first heavy step with `ErrUpgradePending`.
 Both the initial check and the check under SQLite's write lock enforce this.
 The guard skips symbol checks and per-edit refresh logs `upgrade-pending`.
+`runecho-mcp` keeps running and answers with the advice (see The MCP Oracle Tools).
 
 Only `repo reindex --all` and `runecho-ir store upgrade` may proceed. Both
 take a SQLite write lock on `history.db.upgrade.lock` without waiting, then

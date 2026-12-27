@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -25,9 +26,75 @@ type Oracle struct {
 	dbPath string
 }
 
-// NewOracle builds an oracle over an open central store.
+// NewOracle builds an oracle over the central store at dbPath. db is nil when a
+// pending upgrade kept it from opening; the oracle then opens it once it can.
+// The oracle owns db: release it with Close.
 func NewOracle(db *snapshot.DB, dbPath string) *Oracle {
 	return &Oracle{db: db, dbPath: dbPath}
+}
+
+// Close releases the store.
+func (o *Oracle) Close() error {
+	if o.db == nil {
+		return nil
+	}
+	err := o.db.Close()
+	o.db = nil
+	return err
+}
+
+// ready makes o.db usable for one call. A server lives for a whole session, so
+// the store can be upgraded, or wait for an upgrade, while it runs (#441).
+func (o *Oracle) ready() error {
+	if o.db != nil {
+		current, err := o.db.SchemaCurrent()
+		if err != nil {
+			return staleServer(err)
+		}
+		if current {
+			return nil
+		}
+		// An older store was written over this one through SQLite. Reopen says
+		// what it needs.
+		if err := o.Close(); err != nil {
+			return err
+		}
+	}
+	db, err := snapshot.Reopen(o.dbPath)
+	if err != nil {
+		return staleServer(err)
+	}
+	o.db = db
+	return nil
+}
+
+// staleServer adds the way out when the store is newer than this server. The
+// binary on disk is usually already the right one.
+func staleServer(err error) error {
+	if errors.Is(err, snapshot.ErrSchemaNewer) {
+		return fmt.Errorf("the store was upgraded after this server started: restart runecho-mcp (%w)", err)
+	}
+	return err
+}
+
+// guarded runs a tool only against a store whose schema this server knows. It
+// looks again afterwards: an upgrade can commit while a tool is parsing the
+// repo, and what the tool then read, or failed to read, means nothing.
+func (o *Oracle) guarded(tool func(json.RawMessage) (string, error)) func(json.RawMessage) (string, error) {
+	return func(args json.RawMessage) (string, error) {
+		if err := o.ready(); err != nil {
+			return "", err
+		}
+		text, err := tool(args)
+		current, verr := o.db.SchemaCurrent()
+		if verr == nil && !current {
+			verr = errors.New("the store was replaced while this tool ran: call it again")
+		}
+		if verr != nil && (err == nil || errors.Is(verr, snapshot.ErrSchemaNewer)) {
+			return "", staleServer(verr)
+		}
+		return text, err
+	}
 }
 
 // oracleAnnotations is applied to every oracle tool: all six only ever read the
@@ -46,42 +113,42 @@ func (o *Oracle) Register(s *Server) {
 		Description: "Deterministic structure (files + symbols) of an enrolled repo's current code. Use to ground claims about what functions/types/exports exist. Scope with `paths` globs and pick a `detail` level to keep responses small.",
 		InputSchema: structureSchema(),
 		Annotations: oracleAnnotations,
-		Handler:     o.structure,
+		Handler:     o.guarded(o.structure),
 	})
 	s.Register(Tool{
 		Name:        "diff",
 		Description: "Structural drift for an enrolled repo: files and symbols added, removed, or whose body hash changed. With a+b (snapshot ids) diffs those snapshots; with `since`=label diffs that snapshot vs live code; default diffs the latest snapshot vs live code. Errors if the repo is not enrolled.",
 		InputSchema: diffSchema(),
 		Annotations: oracleAnnotations,
-		Handler:     o.diff,
+		Handler:     o.guarded(o.diff),
 	})
 	s.Register(Tool{
 		Name:        "hash",
 		Description: "Deterministic root hash + file count of an enrolled repo's current code. Same code → identical hash across machines. Use to confirm two machines/checkouts hold identical code, or that code changed since a stored hash (compare with `status`'s latest stored hash). Errors if the repo is not enrolled.",
 		InputSchema: repoSchema("name of an enrolled repo"),
 		Annotations: oracleAnnotations,
-		Handler:     o.hash,
+		Handler:     o.guarded(o.hash),
 	})
 	s.Register(Tool{
 		Name:        "status",
 		Description: "Per-repo index health: last indexed, staleness, parse errors, coverage %, snapshot count, latest stored hash, file cap. Use to judge the stored index that `diff`'s default baseline and the guard read from (a stale index means a stale baseline), and to check coverage before trusting a `structure`/`locate` miss: those parse live code on every call, so staleness does not affect them, but the file cap does, and coverage below 100% means files they never see. For the store as a whole use `health`. Errors if the repo is not enrolled.",
 		InputSchema: repoSchema("name of an enrolled repo"),
 		Annotations: oracleAnnotations,
-		Handler:     o.status,
+		Handler:     o.guarded(o.status),
 	})
 	s.Register(Tool{
 		Name:        "health",
 		Description: "Store-wide health: schema version, integrity check, enrolled repo names and count, db path. Use once to check the store itself is sound (integrity, schema) or to list what is enrolled; for one repo's freshness use `status`. Takes no arguments.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		Annotations: oracleAnnotations,
-		Handler:     o.health,
+		Handler:     o.guarded(o.health),
 	})
 	s.Register(Tool{
 		Name:        "locate",
 		Description: "Deterministically locate symbols in an enrolled repo: name → file:line (+ short body hash). Pass `symbol` to find a specific definition without grepping (a named lookup searches every kind); omit it to list all (capped, paginate with `offset`) — the unfiltered list defaults to functions+classes. Use this to verify a symbol exists before claiming it does: a zero-match result is definitive (parsed from the live AST), unlike grep, which can miss real symbols (formatting/whitespace variance, multi-line signatures) or hit false positives (comments, strings).",
 		InputSchema: locateSchema(),
 		Annotations: oracleAnnotations,
-		Handler:     o.locate,
+		Handler:     o.guarded(o.locate),
 	})
 }
 

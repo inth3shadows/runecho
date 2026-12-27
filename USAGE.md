@@ -670,6 +670,9 @@ there before working through the list below.
 - **The assistant can't reach the oracle** — confirm it's registered: for Claude
   Code run `claude mcp list` and look for `runecho` marked Connected. Re-register
   with the command the installer printed if it's missing.
+- **Every oracle tool says "restart runecho-mcp"** — the history database was
+  upgraded after that server started. Restart the server: in Claude Code, run
+  `/mcp` and reconnect `runecho`; elsewhere, start a new session.
 - **A repo shows unexpected file counts** — RunEcho only understands Go,
   JavaScript/TypeScript/JSX/TSX, Python, and shell (`.sh`/`.bash`); files in other
   languages are not counted.

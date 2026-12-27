@@ -5,6 +5,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -73,17 +74,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	// OpenFast, not Open: Open's PRAGMA quick_check reads the whole store before
 	// Serve can answer `initialize`, which cost ~3.2s of CPU on a 1.3 GiB store and
-	// delayed every MCP host's first call (#438). No tool writes the store (startup
+	// delayed every MCP host's first call (#438). No tool writes the store (opening it
 	// still migrates and chmods, as Open did); the health tool runs a live
 	// quick_check on demand, as does `runecho-ir doctor`. A failure recorded by a
 	// checked open elsewhere (#441) is reported below rather than refused, so the
 	// server — and its health tool — stay available while the store is repaired.
+	//
+	// A pending upgrade is not a startup failure either: an MCP host starts the
+	// server once per session, so one that exits stays missing after the upgrade.
+	// It answers every tool call with the way out until the store opens (#441).
 	db, err := snapshot.OpenFast(dbPath)
-	if err != nil {
+	if errors.Is(err, snapshot.ErrUpgradePending) {
+		fmt.Fprintf(stderr, "runecho-mcp: warning: %v\n", err)
+	} else if err != nil {
 		fmt.Fprintf(stderr, "runecho-mcp: open store: %v\n", err)
 		return 1
 	}
-	defer db.Close()
+	oracle := mcp.NewOracle(db, dbPath)
+	defer oracle.Close()
 	if detail, bad := snapshot.CorruptFinding(dbPath); bad {
 		fmt.Fprintf(stderr, "runecho-mcp: warning: the store failed its last integrity check (%s); answers may be incomplete until it is restored and re-checked\n", detail)
 	}
@@ -91,7 +99,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Diagnostics to stderr; stdout is reserved for JSON-RPC frames (stdio
 	// transport — a stray stdout write corrupts the protocol).
 	server := mcp.NewServer("runecho", version.Version).WithLogWriter(stderr)
-	mcp.NewOracle(db, dbPath).Register(server)
+	oracle.Register(server)
 
 	if err := server.Serve(stdin, stdout); err != nil {
 		fmt.Fprintf(stderr, "runecho-mcp: serve: %v\n", err)

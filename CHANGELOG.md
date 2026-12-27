@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.11] — 2026-12-27
+
+### Changed
+- feat(store): run large store upgrades only from the hourly job or a command (#589)
+
 ## [0.91.10] — 2026-12-24
 
 ### Changed

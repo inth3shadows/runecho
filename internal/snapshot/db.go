@@ -452,19 +452,20 @@ func newerSchemaErr(version int) error {
 type migration func(*sql.Tx) error
 
 var migrations = []migration{
-	migrateV1, // 0 → 1: baseline snapshots/files/symbols
-	migrateV2, // 1 → 2: central-store repos registry + snapshots.repo_id
-	migrateV3, // 2 → 3: split repo.Path into lookup key (path) + source root (source_root)
-	migrateV4, // 3 → 4: add common_dir — stable cross-worktree lookup key
-	migrateV5, // 4 → 5: add supported_seen — honest-coverage denominator
-	migrateV6, // 5 → 6: refs table — bare call sites per snapshot file
-	migrateV7, // 6 → 7: refs uniqueness — (file_id, name) enforced by the schema
-	migrateV8, // 7 → 8: symbols.sig_hash — per-symbol body hash for modified-symbol diff
-	migrateV9, // 8 → 9: contracts table — the active edit-scope binding per session
+	migrateV1,  // 0 → 1: baseline snapshots/files/symbols
+	migrateV2,  // 1 → 2: central-store repos registry + snapshots.repo_id
+	migrateV3,  // 2 → 3: split repo.Path into lookup key (path) + source root (source_root)
+	migrateV4,  // 3 → 4: add common_dir — stable cross-worktree lookup key
+	migrateV5,  // 4 → 5: add supported_seen — honest-coverage denominator
+	migrateV6,  // 5 → 6: refs table — bare call sites per snapshot file
+	migrateV7,  // 6 → 7: refs uniqueness — (file_id, name) enforced by the schema
+	migrateV8,  // 7 → 8: symbols.sig_hash — per-symbol body hash for modified-symbol diff
+	migrateV9,  // 8 → 9: contracts table — the active edit-scope binding per session
+	migrateV10, // 9 → 10: symbols and refs stored once per distinct content
 }
 
-// Keyed by destination version. No step through V9 needs the gate.
-var heavy = map[int]bool{}
+// Keyed by destination version: steps too long for whoever opens the store first.
+var heavy = map[int]bool{10: true}
 
 // SchemaVersion is the latest schema version this binary understands.
 var SchemaVersion = len(migrations)
@@ -751,8 +752,8 @@ func (db *DB) CountSnapshots(repoID int64) (int, error) {
 func (db *DB) SymbolsForLatestSnapshot(repoID int64) (map[string]struct{}, error) {
 	rows, err := db.conn.Query(`
 		SELECT DISTINCT s.name
-		FROM symbols s
-		JOIN files f ON s.file_id = f.id
+		FROM files f
+		JOIN content_symbols s ON s.content_id = f.content_id
 		WHERE f.snapshot_id = (
 			SELECT id FROM snapshots WHERE repo_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1
 		)`, repoID)

@@ -152,11 +152,7 @@ func TestOlderStoreIsNotMigrated(t *testing.T) {
 			t.Errorf("health = %s (isError=%v), want how to update the store", text, isErr)
 		}
 	}
-	db, err := snapshot.OpenFast(o.dbPath) // what that command does
-	if err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	setVersion(t, o, snapshot.SchemaVersion) // stands for the update: only the number was old
 	if text, isErr := callServer(t, s, "hash"); isErr {
 		t.Errorf("hash once the store is updated: %s", text)
 	}

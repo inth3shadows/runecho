@@ -925,6 +925,25 @@ func storeHealthResult(h snapshot.HealthInfo, healthErr error, storePath, findin
 	}
 }
 
+// checkContents reports contents rows that are gone, or lost or gained symbols
+// or refs. The
+// integrity check cannot see that, and reindexing does not heal it, because new
+// snapshots reuse the row. Silent when all is well: `store verify` is the full
+// check.
+func checkContents(damaged int, err error) []Result {
+	switch {
+	case err != nil:
+		return []Result{{Check: "store contents", Status: Warn, Detail: err.Error()}}
+	case damaged > 0:
+		return []Result{{
+			Check: "store contents", Status: Fail,
+			Detail: fmt.Sprintf("%d stored file content(s) are missing or do not hold as many symbols or refs as were written", damaged),
+			Remedy: "run 'runecho-ir store verify' to see how many snapshots are affected",
+		}}
+	}
+	return nil
+}
+
 // checkStore reports the central store's health and recent activity. It
 // flags the exact signature of the incident hookwiring_test.go exists to
 // prevent: an enrolled repo with zero asks AND zero outcomes in the last 7
@@ -962,6 +981,7 @@ func checkStore(root string) []Result {
 		health := storeHealthResult(h, err, storePath, finding, recorded)
 		out = append(out, health)
 		if health.Status == OK {
+			out = append(out, checkContents(db.DamagedContents())...)
 			for _, f := range snapshot.OldUpgradeCopies(storePath) {
 				out = append(out, Result{Check: "upgrade backup", Status: OK, Detail: fmt.Sprintf(
 					"%s is the store as it was before an upgrade on %s (%d bytes); delete it if you don't need that history",

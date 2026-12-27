@@ -11,12 +11,13 @@ import (
 	"testing"
 )
 
-// countOrphans returns how many child rows survive with no live parent. The
-// schema deliberately carries no ON DELETE CASCADE (issue #13 — see
-// deleteSnapshotsTx for why), so this invariant is enforced by code rather than
-// by a constraint. These tests are the fence that replaces the constraint: if a
-// delete path ever stops going through deleteSnapshotsTx, they fail.
-func countOrphans(t *testing.T, db *DB) (refs, symbols, files int) {
+// assertNoOrphans checks what the schema leaves to code. It deliberately carries
+// no ON DELETE CASCADE (issue #13 — see deleteSnapshotsTx for why), and foreign
+// keys object neither to a contents row nobody uses nor to a file without one
+// (V10). It also recomputes every digest, since a damaged row is reused by later
+// snapshots. If a delete path ever stops going through deleteSnapshotsTx, the
+// tests that call this fail.
+func assertNoOrphans(t *testing.T, db *DB, after string) {
 	t.Helper()
 	q := func(sql string) int {
 		var n int
@@ -25,16 +26,25 @@ func countOrphans(t *testing.T, db *DB) (refs, symbols, files int) {
 		}
 		return n
 	}
-	return q(`SELECT COUNT(*) FROM refs  WHERE file_id     NOT IN (SELECT id FROM files)`),
-		q(`SELECT COUNT(*) FROM symbols WHERE file_id     NOT IN (SELECT id FROM files)`),
-		q(`SELECT COUNT(*) FROM files   WHERE snapshot_id NOT IN (SELECT id FROM snapshots)`)
-}
-
-func assertNoOrphans(t *testing.T, db *DB, after string) {
-	t.Helper()
-	r, s, f := countOrphans(t, db)
-	if r != 0 || s != 0 || f != 0 {
-		t.Errorf("after %s: orphaned rows remain — refs=%d symbols=%d files=%d", after, r, s, f)
+	for what, query := range map[string]string{
+		"refs without content":    `SELECT COUNT(*) FROM content_refs    WHERE content_id NOT IN (SELECT id FROM contents)`,
+		"symbols without content": `SELECT COUNT(*) FROM content_symbols WHERE content_id NOT IN (SELECT id FROM contents)`,
+		"files without snapshot":  `SELECT COUNT(*) FROM files WHERE snapshot_id NOT IN (SELECT id FROM snapshots)`,
+		"files without content":   `SELECT COUNT(*) FROM files WHERE content_id IS NULL OR content_id NOT IN (SELECT id FROM contents)`,
+	} {
+		if n := q(query); n != 0 {
+			t.Errorf("after %s: %d %s", after, n, what)
+		}
+	}
+	r, err := db.VerifyContents()
+	if err != nil {
+		t.Fatalf("after %s: VerifyContents: %v", after, err)
+	}
+	if !r.Sound() {
+		t.Errorf("after %s: contents report = %+v, want a sound store", after, r)
+	}
+	if n, err := db.DamagedContents(); err != nil || n != 0 {
+		t.Errorf("after %s: %d damaged contents, %v", after, n, err)
 	}
 }
 
@@ -73,7 +83,7 @@ func TestPurgeRepo_LeavesNoOrphans(t *testing.T) {
 		t.Errorf("bystander repo lost snapshots: got %d, want 1", len(metas))
 	}
 	var n int
-	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM symbols`).Scan(&n); err != nil {
+	if err := db.conn.QueryRow(`SELECT COUNT(*) FROM content_symbols`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n == 0 {
@@ -171,10 +181,14 @@ func TestForgettingChildrenFailsLoudlyRatherThanOrphaning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Exactly what a forgetful delete path would do: remove the parent rows
-	// without first removing their children.
-	if _, err := db.conn.Exec(`DELETE FROM files WHERE snapshot_id = ?`, sid); err == nil {
-		t.Fatal("deleting files out from under their symbols succeeded; " +
+	// What a wrong delete path would do: remove a contents row that a file still
+	// uses, or a snapshot that still has files.
+	if _, err := db.conn.Exec(`DELETE FROM snapshots WHERE id = ?`, sid); err == nil {
+		t.Fatal("deleting a snapshot out from under its files succeeded; " +
+			"foreign_keys enforcement is off and #13's reasoning no longer holds")
+	}
+	if _, err := db.conn.Exec(`DELETE FROM contents WHERE id IN (SELECT content_id FROM files WHERE snapshot_id = ?)`, sid); err == nil {
+		t.Fatal("deleting contents out from under their files succeeded; " +
 			"foreign_keys enforcement is off and #13's reasoning no longer holds")
 	}
 	// The store is untouched, not half-deleted.
@@ -195,7 +209,7 @@ func TestForgettingChildrenFailsLoudlyRatherThanOrphaning(t *testing.T) {
 // strand its whole snapshot history and the decision on #13 would not hold for
 // that level.
 //
-// Chain covered: repos -> snapshots -> files -> symbols/refs.
+// Chain covered: repos -> snapshots -> files, and files -> contents.
 func TestRepoDeleteIsRefusedWhileSnapshotsExist(t *testing.T) {
 	db, _ := openTemp(t)
 	id, err := db.EnrollRepo("r", "/tmp/r", "", 0)

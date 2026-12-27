@@ -1,14 +1,17 @@
 package doctor
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/inth3shadows/runecho/internal/ir"
 	"github.com/inth3shadows/runecho/internal/snapshot"
 )
 
@@ -585,5 +588,55 @@ func TestStoreHealthResult(t *testing.T) {
 				t.Errorf("= %+v, want status %v, detail ~%q, remedy ~%q", r, c.want, c.detail, c.remedy)
 			}
 		})
+	}
+}
+
+func TestCheckContents(t *testing.T) {
+	if r := checkContents(0, nil); len(r) != 0 {
+		t.Errorf("sound contents reported %+v", r)
+	}
+	if r := checkContents(2, nil); len(r) != 1 || r[0].Status != Fail || !strings.Contains(r[0].Remedy, "store verify") {
+		t.Errorf("2 miscounted = %+v, want one failure naming store verify", r)
+	}
+	if r := checkContents(0, errors.New("locked")); len(r) != 1 || r[0].Status != Warn {
+		t.Errorf("a failed count = %+v, want one warning", r)
+	}
+}
+
+// A store can pass its integrity check and still have lost symbols.
+func TestCheckStoreReportsLostContents(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("RUNECHO_HOME", home)
+	path := filepath.Join(home, "history.db")
+	db, err := snapshot.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	id, err := db.EnrollRepo("r", "/r", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SaveSnapshot(id, "", "m", "/r", &ir.IR{RootHash: "h", Files: map[string]ir.FileIR{
+		"a.go": {Hash: "a", Symbols: []ir.Symbol{{Name: "A", Kind: "function"}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	reported := func() bool {
+		return slices.ContainsFunc(checkStore("/r"), func(r Result) bool { return r.Check == "store contents" && r.Status == Fail })
+	}
+	if reported() {
+		t.Error("a sound store was reported")
+	}
+	conn, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(`DELETE FROM content_symbols`); err != nil {
+		t.Fatal(err)
+	}
+	if !reported() {
+		t.Error("lost symbols were not reported")
 	}
 }

@@ -542,7 +542,7 @@ func TestDangling_RefsQueryError_StrictAdvisory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open raw store: %v", err)
 	}
-	if _, err := raw.Exec("DROP TABLE refs"); err != nil {
+	if _, err := raw.Exec("DROP TABLE content_refs"); err != nil {
 		raw.Close()
 		t.Fatalf("drop refs: %v", err)
 	}

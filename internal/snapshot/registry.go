@@ -183,15 +183,15 @@ func (db *DB) RemoveRepo(id int64) error {
 	return tx.Commit()
 }
 
-// deleteSnapshotsTx deletes every snapshot matching snapshotWhere along with all
-// of its child rows, child-first (refs → symbols → files → snapshots).
+// deleteSnapshotsTx deletes every snapshot matching snapshotWhere along with its
+// files, and then every contents row that no file uses any more.
 //
 // This is the ONLY place the child-to-parent deletion order lives. It exists
 // because the schema deliberately has no ON DELETE CASCADE (issue #13): adding
 // one requires a table-rebuild migration, and SQLite ignores
 // `PRAGMA foreign_keys=OFF` inside a transaction — which every migration here
 // runs in — so the rebuild's DROP TABLE would fire the very cascade it was
-// adding and silently empty symbols/refs mid-migration, then commit clean.
+// adding and silently empty the child tables mid-migration, then commit clean.
 // Trading a silent, unrecoverable data-loss risk on real stores for a
 // constraint that only guards against a future caller is the wrong side of that
 // bet — and the constraint buys less than it looks like. `PRAGMA
@@ -202,6 +202,11 @@ func (db *DB) RemoveRepo(id int64) error {
 // (Pinned by TestForgettingChildrenFailsLoudlyRatherThanOrphaning — if that
 // pragma ever goes away, that test fails and this reasoning must be revisited.)
 //
+// Contents (V10) are different, because files point at them and not the other
+// way round. Deleting one still in use is refused as above. Forgetting to delete
+// one is not: it stays as wasted space, which VerifyContents reports. That is
+// the other reason for a single delete path.
+//
 // Funnelling both delete paths through one helper is the cheaper mitigation for
 // the risk CASCADE would have covered — there is no ordering left for a third
 // caller to get wrong. Re-open #13 if a delete path ever appears outside this
@@ -210,11 +215,17 @@ func (db *DB) RemoveRepo(id int64) error {
 // snapshotWhere is a code-controlled SQL fragment over `snapshots` aliased `s`,
 // never user input; its placeholders are filled from args on every statement.
 func deleteSnapshotsTx(tx *sql.Tx, snapshotWhere string, args ...any) error {
+	// A temp table, because the list outlives the files it is read from and can
+	// be longer than a statement's bound parameters.
+	if err := execAll(tx, []string{
+		`CREATE TEMP TABLE IF NOT EXISTS unused_contents (id INTEGER PRIMARY KEY)`,
+		`DELETE FROM temp.unused_contents`,
+	}); err != nil {
+		return err
+	}
 	stmts := []string{
-		`DELETE FROM refs WHERE file_id IN (
-			SELECT f.id FROM files f JOIN snapshots s ON f.snapshot_id = s.id WHERE ` + snapshotWhere + `)`,
-		`DELETE FROM symbols WHERE file_id IN (
-			SELECT f.id FROM files f JOIN snapshots s ON f.snapshot_id = s.id WHERE ` + snapshotWhere + `)`,
+		`INSERT OR IGNORE INTO temp.unused_contents
+			SELECT f.content_id FROM files f JOIN snapshots s ON f.snapshot_id = s.id WHERE ` + snapshotWhere,
 		`DELETE FROM files WHERE snapshot_id IN (
 			SELECT s.id FROM snapshots s WHERE ` + snapshotWhere + `)`,
 		`DELETE FROM snapshots WHERE id IN (
@@ -225,11 +236,11 @@ func deleteSnapshotsTx(tx *sql.Tx, snapshotWhere string, args ...any) error {
 			return err
 		}
 	}
-	return nil
+	return deleteUnusedContentsTx(tx)
 }
 
-// PurgeRepo deletes a repo and its entire snapshot history (symbols, files,
-// snapshots, contracts, then the repo row) in one transaction — no orphaned
+// PurgeRepo deletes a repo and its entire snapshot history (files, snapshots,
+// contents nothing else uses, contracts, then the repo row) in one transaction — no orphaned
 // rows.
 //
 // contracts.repo_id REFERENCES repos(id) with no ON DELETE action (see
@@ -353,7 +364,7 @@ func (db *DB) CountPruneReindexCandidates(repoID int64, keepN int) (int64, error
 // PruneReindexSnapshots deletes "reindex" snapshots beyond the newest keepN per
 // repo (every repo when repoID == 0), and returns how many it removed.
 //
-// The deletion goes through deleteSnapshotsTx — the one child-first delete path
+// The deletion goes through deleteSnapshotsTx — the one delete path
 // (issue #13). Do not add a second one here or anywhere else; see that
 // function's comment for why the schema carries no ON DELETE CASCADE and why
 // funnelling every delete through it is the mitigation that replaces one.

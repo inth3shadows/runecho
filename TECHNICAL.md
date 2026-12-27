@@ -733,15 +733,20 @@ transactions on `Open`, so an interrupted upgrade can never leave a torn schema.
   — the `reindex` label is deduped on write: when a reindex produces a
   `root_hash` identical to the repo's newest `reindex` snapshot, that row's
   `timestamp` is advanced instead of inserting a byte-identical copy of the
-  whole `files`/`symbols`/`refs` tree (`SaveReindexSnapshot`, #351). It
+  whole list of files (`SaveReindexSnapshot`, #351). It
   **touches** rather than skips because the guard's staleness check reads the
   newest snapshot's own `timestamp`, not `repos.last_indexed` — freezing it
   would trade unbounded growth for spurious "IR is stale" advisories past
   `RUNECHO_GUARD_MAX_AGE`. `repo reindex` prints `Unchanged` on that path.
-- `files(id, snapshot_id → snapshots, path, content_hash)`
-- `symbols(id, file_id → files, name, kind)`
-- `refs(id, file_id → files, name UNIQUE per file)` — bare call sites per snapshot file (IR v2).
-  Kept separate from `symbols` on purpose: refs are derived *usage* facts, not
+- `files(id, snapshot_id → snapshots, path, content_hash, content_id → contents)`
+  — where a file is; a trigger refuses a row without `content_id`.
+- `contents(id, digest UNIQUE, symbol_count, ref_count)` — what the parser read
+  from a file, stored once for every snapshot and repo that holds it (V10,
+  #441). `digest` is a SHA-256 over the ordered symbols and refs, not the file's
+  text, because two parser versions can read the same text differently.
+- `content_symbols(id, content_id → contents, name, kind, sig_hash)`
+- `content_refs(id, content_id → contents, name UNIQUE per content)` — bare call sites (IR v2).
+  Kept separate from the symbols on purpose: refs are derived *usage* facts, not
   declared structure, so they never widen the guard's known-symbol set or add
   noise to structural diffs. Extraction is shared with the guard
   (`guard.ExtractRefs`), so index-time facts and edit-time validation can
@@ -761,8 +766,19 @@ Schema history (`internal/snapshot/db.go`, `SchemaVersion = len(migrations)`):
 | 7 | `refs` uniqueness `(file_id, name)` enforced by schema |
 | 8 | `symbols.sig_hash` — per-symbol body hash for modified-symbol diff |
 | 9 | `contracts` table |
+| 10 | `contents`, `content_symbols`, `content_refs` replace the per-snapshot `symbols` and `refs` (heavy) |
 
-**Store upgrades.** V9 is current and has no heavy steps. Ordinary opens
+**Shared contents.** Deleting snapshots also deletes the contents no other file
+uses, in the same transaction. A damaged contents row would be reused by every
+later snapshot of that file, so a reindex does not heal it. `runecho-ir store
+verify` recomputes every digest without blocking writers. `--repair` deletes the
+snapshots that use a damaged or missing row, so that the next reindex stores the
+content again; wrong counts and rows nothing uses are fixed without touching a
+snapshot. `doctor` looks only for missing rows and wrong counts.
+
+**Store upgrades.** V10 is current and is the first heavy step: it takes about a
+minute per GB. An older RunEcho cannot open an upgraded store, so going back
+means restoring the copy made before the upgrade. Ordinary opens
 apply light steps and can run any step when `files` is absent or empty.
 With indexed files, they stop at the first heavy step with `ErrUpgradePending`.
 Both the initial check and the check under SQLite's write lock enforce this.
@@ -794,7 +810,7 @@ it upgrades at the next attempt.
 
 **Retention.** `runecho-ir repo prune` keeps the newest `--keep` (default 12)
 `reindex` snapshots per repo and deletes the rest through `deleteSnapshotsTx`,
-the single child-first delete path (issue #13 — never add a second one). Only
+the single delete path (issue #13 — never add a second one). Only
 `reindex` is a candidate: `auto` is already capped at one snapshot per repo by
 `RollAutoSnapshot` (each roll gets a new id but rewrites only the files that
 differ, #580), and `session-start` / `probe` / manual labels are the
@@ -804,9 +820,9 @@ depth `churn` and truth-trail's churn section read by default, plus headroom. At
 rest prune never touches a row inside the newest N of any label. Hooks also
 write reindex rows, so a burst of commits can turn the window over quickly; a
 churn run that loses a listed row mid-read fails with `ErrSnapshotGone` rather
-than diffing against an empty snapshot. It was 30 until #441: each reindex
-snapshot is a full copy of the repo's symbols, so keep multiplies the store
-size. The other history readers resolve only the newest snapshot for a label;
+than diffing against an empty snapshot. It was 30 until #441, when each reindex
+snapshot was a full copy of the repo's symbols; since V10 a snapshot costs one
+`files` row per file plus the contents that changed. The other history readers resolve only the newest snapshot for a label;
 `diff <id-a> <id-b>` accepts any id, and one older than the retained window
 fails with "not found". `--dry-run` and the delete are built from the same
 predicate, so the preview cannot drift from the action. `--vacuum` rewrites the

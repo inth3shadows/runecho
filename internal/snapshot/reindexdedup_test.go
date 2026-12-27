@@ -23,8 +23,8 @@ func childRowCounts(t *testing.T, db *DB, snapshotID int64) (files, symbols, ref
 		return n
 	}
 	return q(`SELECT COUNT(*) FROM files WHERE snapshot_id = ?`),
-		q(`SELECT COUNT(*) FROM symbols WHERE file_id IN (SELECT id FROM files WHERE snapshot_id = ?)`),
-		q(`SELECT COUNT(*) FROM refs WHERE file_id IN (SELECT id FROM files WHERE snapshot_id = ?)`)
+		q(`SELECT COUNT(*) FROM content_symbols WHERE content_id IN (SELECT content_id FROM files WHERE snapshot_id = ?)`),
+		q(`SELECT COUNT(*) FROM content_refs WHERE content_id IN (SELECT content_id FROM files WHERE snapshot_id = ?)`)
 }
 
 func snapshotTimestamp(t *testing.T, db *DB, snapshotID int64) string {

@@ -46,7 +46,7 @@ func storedFiles(t *testing.T, db *DB, snapshotID int64) map[string]ir.FileIR {
 		if err := db.conn.QueryRow(`SELECT content_hash FROM files WHERE id = ?`, id).Scan(&f.Hash); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := db.conn.Query(`SELECT name, kind, sig_hash FROM symbols WHERE file_id = ? ORDER BY id`, id)
+		rows, err := db.conn.Query(`SELECT name, kind, sig_hash FROM content_symbols WHERE content_id = (SELECT content_id FROM files WHERE id = ?) ORDER BY id`, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func storedFiles(t *testing.T, db *DB, snapshotID int64) map[string]ir.FileIR {
 			f.Symbols = append(f.Symbols, s)
 		}
 		rows.Close()
-		rows, err = db.conn.Query(`SELECT name FROM refs WHERE file_id = ? ORDER BY id`, id)
+		rows, err = db.conn.Query(`SELECT name FROM content_refs WHERE content_id = (SELECT content_id FROM files WHERE id = ?) ORDER BY id`, id)
 		if err != nil {
 			t.Fatal(err)
 		}

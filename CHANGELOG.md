@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.12] — 2026-12-27
+
+### Changed
+- feat(mcp): keep runecho-mcp useful while the store is upgraded (#590)
+
 ## [0.91.11] — 2026-12-27
 
 ### Changed

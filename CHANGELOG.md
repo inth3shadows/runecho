@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.13] — 2026-12-27
+
+### Changed
+- perf(snapshot): store what each distinct file contains once (#591)
+
 ## [0.91.12] — 2026-12-27
 
 ### Changed

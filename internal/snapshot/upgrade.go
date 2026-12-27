@@ -102,7 +102,7 @@ func writeUpgrade(path string, state upgradeState) error {
 func UpgradeMessage(path string) string {
 	msg := "symbol checks are off until the store is upgraded by the next hourly job (if installed) or now with `runecho-ir store upgrade`"
 	if _, bad := CorruptFinding(path); bad {
-		return msg + ". The store is damaged and cannot be upgraded: restore it from a backup first"
+		return msg + ". The store is damaged and cannot be upgraded: restore a backup first (`runecho-ir store upgrade` prints the steps)"
 	}
 	if state, err := readUpgrade(path); err == nil && state.Status == "failed" {
 		msg += fmt.Sprintf(". Last failure: %s. Next hourly retry: %s", state.Error, state.At.Add(upgradeRetryAfter).Format(time.RFC3339))

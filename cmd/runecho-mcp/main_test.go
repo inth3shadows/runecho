@@ -14,10 +14,15 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/inth3shadows/runecho/internal/snapshot"
 )
 
 // rpc frames the requests, runs the server to EOF, and returns the decoded
@@ -147,6 +152,28 @@ func TestUnopenableStoreExitsNonZero(t *testing.T) {
 	code := runWithHome(t, blocked+"/nested")
 	if code == 0 {
 		t.Error("run returned 0 with an unusable store dir; want a non-zero exit")
+	}
+}
+
+// Only a pending upgrade lets the server start without its store. One written by
+// a newer release stays unreadable for this binary, so starting would only hide
+// that the install is behind.
+func TestNewerStoreExitsNonZero(t *testing.T) {
+	home := t.TempDir()
+	if code := runWithHome(t, home); code != 0 { // creates the store
+		t.Fatalf("first run returned %d", code)
+	}
+	conn, err := sql.Open("sqlite", filepath.Join(home, "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = conn.Exec(fmt.Sprintf("PRAGMA user_version=%d", snapshot.SchemaVersion+1))
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := runWithHome(t, home); code == 0 {
+		t.Error("run returned 0 with a newer store; want a non-zero exit")
 	}
 }
 

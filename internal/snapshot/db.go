@@ -168,6 +168,54 @@ func OpenFast(path string) (*DB, error) {
 	return db, nil
 }
 
+// Reopen opens a store for reading in a process that outlives it, runecho-mcp.
+// It writes nothing: no new store, no migration, no switch to WAL. The file can
+// be in the middle of a restore, and the WAL of a store started there would be
+// replayed over the restored copy. (If the file vanishes just before SQLite opens
+// it, SQLite leaves a zero-byte one, which has no WAL and holds nothing.)
+func Reopen(path string) (*DB, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("open store: %w", err)
+	}
+	if info.Size() == 0 {
+		return nil, fmt.Errorf("open store: %s is empty", path)
+	}
+	conn, err := sql.Open("sqlite", storeDSN(path))
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
+	}
+	conn.SetMaxOpenConns(1)
+	db := &DB{conn: conn, path: path}
+	if err := db.reopened(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// reopened checks that the store can be read as it is.
+func (db *DB) reopened() error {
+	if _, err := db.conn.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		return err
+	}
+	current, err := db.version()
+	if err != nil || current == len(migrations) {
+		return err
+	}
+	if current == 0 {
+		return fmt.Errorf("open store: %s has no schema", db.path)
+	}
+	for v := current + 1; v <= len(migrations); v++ {
+		if heavy[v] {
+			if err := checkHeavyStep(db.conn, db.path); err != nil {
+				return err
+			}
+		}
+	}
+	return fmt.Errorf("the store is at schema version %d and this server needs %d: run `runecho-ir repo list` to update it", current, len(migrations))
+}
+
 // checkIntegrity runs integrityCheck and records the outcome beside the store,
 // for NeedsCheck and CorruptFinding.
 func (db *DB) checkIntegrity(path string) error {
@@ -437,6 +485,14 @@ func (db *DB) version() (int, error) {
 	}
 
 	return current, nil
+}
+
+// SchemaCurrent reports whether the store still has the schema this binary
+// supports. An open guarantees that, but another process can upgrade the store
+// afterwards; for a store that got ahead the error wraps ErrSchemaNewer.
+func (db *DB) SchemaCurrent() (bool, error) {
+	current, err := db.version()
+	return err == nil && current == len(migrations), err
 }
 
 func (db *DB) migrate(upgrading bool) error {

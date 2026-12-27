@@ -23,6 +23,8 @@ func init(){
  heavy[SchemaVersion]=true
 }
 GO
+mkdir "$tmp/now"
+go build -o "$tmp/now/" ./cmd/runecho-mcp
 go build -overlay "$tmp/overlay.json" -o "$tmp/" ./cmd/runecho-{guard,ir,mcp}
 ir="$tmp/runecho-ir"
 guard="$tmp/runecho-guard"
@@ -37,7 +39,6 @@ test -f "$tmp/tree/.ai/ir.json"
 pending "$ir" repo list
 rm -f "$tmp/history.db.checked"
 pending "$ir" repo list
-pending "$tmp/runecho-mcp"
 python3 - "$tmp/history.db.upgrade.json" <<'PY'
 import datetime, json, sys
 with open(sys.argv[1], 'w') as f:
@@ -76,7 +77,38 @@ tail -1 "$tmp/decisions.jsonl" | grep -q 'upgrade-pending'
 "$guard" --build-index "$tmp/tree" test
 tail -1 "$tmp/decisions.jsonl" | grep -q 'build-upgrade-pending'
 
-"$ir" store upgrade | grep -q 'No repos enrolled'
+# Two MCP servers live through the upgrade: one that knows the new schema and
+# started before the upgrade, and one from before the release.
+python3 - "$tmp" <<'PY'
+import json, subprocess, sys
+tmp = sys.argv[1]
+
+def start(path):
+    return subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+def health(server):
+    server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"health","arguments":{}}}\n')
+    server.stdin.flush()
+    result = json.loads(server.stdout.readline())['result']
+    return result.get('isError', False), result['content'][0]['text']
+
+new, old = start(tmp+'/runecho-mcp'), start(tmp+'/now/runecho-mcp')
+err, text = health(new)
+assert err and 'runecho-ir store upgrade' in text and 'step failed' in text, text
+err, text = health(old)
+assert not err and json.loads(text)['schema_version'] == 9, text
+
+out = subprocess.run([tmp+'/runecho-ir', 'store', 'upgrade'], check=True, capture_output=True, text=True).stdout
+assert 'No repos enrolled' in out, out
+
+err, text = health(new)
+assert not err and json.loads(text)['schema_version'] == 10, text
+err, text = health(old)
+assert err and 'restart runecho-mcp' in text, text
+for server in new, old:
+    server.stdin.close()
+    assert server.wait(timeout=20) == 0
+PY
 "$ir" store upgrade >"$tmp/output"
 grep -qi 'nothing pending' "$tmp/output"
 grep -q '"status":"success"' "$tmp/history.db.upgrade.json"

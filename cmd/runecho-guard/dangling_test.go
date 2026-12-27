@@ -589,7 +589,7 @@ func TestOpenLatestSnapshot_StoreError_CountsDegraded(t *testing.T) {
 	raw.Close()
 
 	file := filepath.Join(top, "known.go")
-	if warns, qErrs := checkDanglingRefs(filepath.Dir(file), file, []string{"DoThing"}); qErrs != 1 || warns != nil {
+	if warns, qErrs, _ := checkDanglingRefs(filepath.Dir(file), file, []string{"DoThing"}); qErrs != 1 || warns != nil {
 		t.Errorf("checkDanglingRefs on store-level failure: want (nil, 1), got (%v, %d)", warns, qErrs)
 	}
 }

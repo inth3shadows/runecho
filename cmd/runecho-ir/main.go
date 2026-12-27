@@ -80,6 +80,12 @@ func run() int {
 			return runFPAudit(os.Args[2:])
 		case "repo":
 			return runRepo(os.Args[2:])
+		case "store":
+			if len(os.Args) != 3 || os.Args[2] != "upgrade" {
+				fmt.Fprintln(os.Stderr, "Usage: runecho-ir store upgrade")
+				return ExitError
+			}
+			return runStoreUpgrade(false, false, 0)
 		case "backup":
 			return runBackup(os.Args[2:])
 		case "install":
@@ -132,6 +138,7 @@ func printUsage() {
 	fmt.Fprintln(os.Stderr, "       runecho-ir version-check [--reinstall] [--quiet] [root]")
 	fmt.Fprintln(os.Stderr, "       runecho-ir freshen <git-common-dir>   (scheduled by install --periodic)")
 	fmt.Fprintln(os.Stderr, "       runecho-ir doctor [--json] [--strict] [root]")
+	fmt.Fprintln(os.Stderr, "       runecho-ir store upgrade                    # upgrade and reindex all enrolled repos")
 	fmt.Fprintln(os.Stderr, "       runecho-ir backup [dest.db]")
 	fmt.Fprintln(os.Stderr, "       runecho-ir truth-trail [--since=session-start] [--session=<id>] [--text=<file>] [root]")
 	fmt.Fprintln(os.Stderr, "       runecho-ir validate-claims --text=<file> [--ir=<path>]")

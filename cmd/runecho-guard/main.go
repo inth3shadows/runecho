@@ -230,7 +230,9 @@ func runPreCommit(dryRun, verbose bool) int {
 	// guard keeps checking: undamaged pages still answer correctly.
 	db, err := snapshot.OpenFast(dbPath)
 	if err != nil {
-		if errors.Is(err, snapshot.ErrSchemaNewer) {
+		if errors.Is(err, snapshot.ErrUpgradePending) {
+			warnf("%v", err)
+		} else if errors.Is(err, snapshot.ErrSchemaNewer) {
 			warnf("this runecho-guard binary is older than the store — symbol validation is DISABLED until it is rebuilt (bash install.sh): %v", err)
 		} else {
 			warnf("cannot open store: %v", err)
@@ -660,6 +662,9 @@ func refreshIRForFile(filePath string) (outcome string) {
 	}
 	db, err := snapshot.OpenFast(dbPath)
 	if err != nil {
+		if errors.Is(err, snapshot.ErrUpgradePending) {
+			return "upgrade-pending"
+		}
 		return "open-fail"
 	}
 	defer func() {
@@ -1431,8 +1436,8 @@ func suggestionSuffix(suggestions []string) string {
 // Symbols/IgnorePath/Latest are meaningful only when OK is true. The other
 // fields carry the degraded-state contract the old 7-value return encoded in
 // argument position (and only in comments):
-//   - Warn != "": a schema-newer advisory that MUST surface even though OK is
-//     false (the guard binary is older than the store; validation is disabled).
+//   - Warn != "": schema skew or a pending upgrade. Both need an advisory
+//     even when strict mode is off. Only the latter permits store-free checks.
 //   - NoRepo: the repo is not enrolled — an expected silent skip, distinct from
 //     a degraded state, so callers suppress the strict-mode advisory.
 //   - RepoName: set whenever the repo resolved (even if a later step degraded),
@@ -1446,12 +1451,13 @@ func suggestionSuffix(suggestions []string) string {
 //     when resolution itself failed: an unenrolled tree has no binding, and a
 //     schema-newer store cannot be read at all.
 type lookupResult struct {
-	Symbols    map[string]struct{}
-	IgnorePath string
-	Latest     time.Time
-	RepoName   string
-	Warn       string
-	Contract   *contractWarning
+	Symbols        map[string]struct{}
+	IgnorePath     string
+	Latest         time.Time
+	RepoName       string
+	Warn           string
+	UpgradePending bool
+	Contract       *contractWarning
 	// ContractSuppressed is the contract warning an earlier approval already
 	// answered (#209) — non-nil exactly when Contract was nil-normalised by
 	// splitContractOnce. Carried only so the record this edit writes can say so.
@@ -1526,6 +1532,10 @@ func fileExists(p string) bool {
 	return err == nil && !fi.IsDir()
 }
 
+func pendingLookup(err error) lookupResult {
+	return lookupResult{Warn: err.Error(), UpgradePending: true}
+}
+
 // filePath and sessionID are used only to resolve the edit-scope contract on
 // this function's store open (see lookupResult.Contract); neither affects the
 // symbol lookup, and both are inert unless RUNECHO_GUARD_CONTRACT=1.
@@ -1563,6 +1573,9 @@ func lookupSymbolsFor(dir, filePath, sessionID string) lookupResult {
 	// edit and must stay cheap; integrity is the writer's concern.
 	db, err := snapshot.OpenFast(dbPath)
 	if err != nil {
+		if errors.Is(err, snapshot.ErrUpgradePending) {
+			return pendingLookup(err)
+		}
 		if errors.Is(err, snapshot.ErrSchemaNewer) {
 			return lookupResult{Warn: "runecho-guard is older than the RunEcho store — symbol validation is DISABLED until the guard binary is rebuilt (bash install.sh)."}
 		}

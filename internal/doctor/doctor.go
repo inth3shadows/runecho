@@ -154,7 +154,7 @@ func classifyPeriodic(entry, where string, found bool) []Result {
 		// IR fresh without it. Say so rather than implying something is broken.
 		return []Result{{
 			Check: name, Status: OK,
-			Detail: "not installed (optional; git hooks keep the IR fresh)",
+			Detail: "not installed (optional; git hooks keep the IR fresh, use the store upgrade command for large upgrades)",
 		}}
 	case !strings.Contains(entry, periodicPruneArg):
 		return []Result{{
@@ -825,6 +825,9 @@ func checkEnrollment(root string) []Result {
 	// by checkStore's own explicit integrity check; this check would only
 	// ever duplicate that at a lower-information Warn, so it doesn't try.
 	db, err := openStore()
+	if errors.Is(err, snapshot.ErrUpgradePending) {
+		return nil
+	}
 	if err != nil {
 		return []Result{{
 			Check: "enrollment", Status: Warn,
@@ -938,6 +941,9 @@ func checkStore(root string) []Result {
 	storePath := filepath.Join(dir, "history.db")
 
 	db, err := openStore()
+	if errors.Is(err, snapshot.ErrUpgradePending) {
+		return append(out, Result{Check: "store health", Status: Fail, Detail: err.Error()})
+	}
 	if err != nil {
 		// A store that doesn't exist yet is a fresh install, not a health
 		// problem — same reasoning checkEnrollment applies to the identical
@@ -953,7 +959,15 @@ func checkStore(root string) []Result {
 		defer db.Close()
 		h, err := db.Health()
 		finding, recorded := snapshot.CorruptFinding(storePath)
-		out = append(out, storeHealthResult(h, err, storePath, finding, recorded))
+		health := storeHealthResult(h, err, storePath, finding, recorded)
+		out = append(out, health)
+		if health.Status == OK {
+			for _, f := range snapshot.OldUpgradeCopies(storePath) {
+				out = append(out, Result{Check: "upgrade backup", Status: OK, Detail: fmt.Sprintf(
+					"%s is the store as it was before an upgrade on %s (%d bytes); delete it if you don't need that history",
+					filepath.Join(filepath.Dir(storePath), "backups", f.Name()), f.ModTime().Format("2006-01-02"), f.Size())})
+			}
+		}
 		if repos, err := db.ListRepos(); err == nil {
 			out = append(out, checkRefreshLocks(dir, repos))
 		}

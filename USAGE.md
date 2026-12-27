@@ -437,7 +437,23 @@ that no longer exist in the current IR.
 runecho-ir backup
 ```
 
-That writes an atomic backup of the central SQLite store.
+That checks the database and saves an atomic copy at its current schema
+version, even when an upgrade is pending.
+
+### Upgrade the history database
+
+When a large upgrade is pending, symbol checks pause. The hourly reindex
+job tries the upgrade automatically if installed. Without it, or to retry
+now after a failure, run:
+
+```bash
+runecho-ir store upgrade
+```
+
+The command saves a verified backup, upgrades the store and reindexes all
+enrolled repos to catch missed edits. With nothing pending it only reindexes.
+The hourly job waits 24 hours after a failed attempt. Run `runecho-ir doctor`
+for the error and retry time.
 
 ## Install the Commit-Time Guard
 
@@ -691,7 +707,9 @@ and no model involved.
 
 **Where is everything stored?**
 In a single database at `~/.runecho/history.db`. Back it up any time with
-`runecho-ir backup`.
+`runecho-ir backup`. Upgrade copies live under `backups/pre-v<version>-<time>.db`
+beside the store. After seven days and a successful check, `runecho-ir doctor`
+shows the path and size of the copy you can delete.
 
 **Will it slow down my assistant?**
 Queries build a fresh structural map of the repo, which is fast for normal

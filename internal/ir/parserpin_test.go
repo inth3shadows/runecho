@@ -16,6 +16,7 @@ import (
 // an index marked 7 can still hold what one of those read.
 var parserPins = map[int]string{
 	7: "v0.56.0",
+	8: "v0.59.0",
 }
 
 // TestParserUpgradeBumpsIRVersion is a reminder that a parser upgrade needs a new

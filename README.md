@@ -236,8 +236,8 @@ not general-purpose code intelligence.
 - It tracks top-level symbols and imports/exports, not full type information.
 - Parsers are AST-based but intentionally shallow — they extract *definitions*
   (functions, classes, methods), not semantics: no type inference, call graph,
-  or cross-file binding. Go uses the stdlib `go/ast`; Python, JS/TS, Rust, and
-  Ruby use a pure-Go tree-sitter runtime; shell uses a masking scan. Imports and
+  or cross-file binding. Go uses the stdlib `go/ast`; Python, JS/TS, shell,
+  Rust, and Ruby use a pure-Go tree-sitter runtime. Imports and
   exports for the tree-sitter languages are still regex. Each language has known
   gaps — see the [Parser Capability Matrix](TECHNICAL.md#parser-capability-matrix)
   for the per-language honest accounting.

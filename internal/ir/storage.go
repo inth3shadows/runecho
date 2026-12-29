@@ -41,7 +41,9 @@ const DefaultIRPath = ".ai/ir.json"
 // only for a new field: a parser upgrade counts (parserpin_test.go reminds you).
 // Never go back to an earlier number, because an index written under it may still
 // be on disk.
-const IRVersion = 7
+//
+// v8 is the upgrade to gotreesitter 0.59.0. The fields are as in v7.
+const IRVersion = 8
 
 // InternalKinds are symbol kinds indexed for edit-time resolution only. They are
 // deliberately absent from the surfaces that describe a codebase to a reader —

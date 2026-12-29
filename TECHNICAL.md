@@ -1402,8 +1402,8 @@ newer local gofmt can report phantom failures; match CI with
 ## Parser Capability Matrix
 
 One parser per language family. All are AST-based and CGO-free: Go uses the
-stdlib `go/parser`/`go/ast`; Python, JS/TS, Rust, and Ruby use a pure-Go
-tree-sitter runtime; shell uses a masking scan (see its row for why).
+stdlib `go/parser`/`go/ast`; Python, JS/TS, shell, Rust, and Ruby use a pure-Go
+tree-sitter runtime. Shell falls back to a masking scan (see its row).
 Every parser emits per-symbol start lines and function body hashes — the data
 behind `map`/`locate` (`file:line`) and modified-symbol diff (`~ modified`).
 Imports/exports for the tree-sitter languages stay regex (line-oriented). The
@@ -1414,17 +1414,18 @@ table is intentionally honest: gaps here are tracked, not silently accepted.
 | **Go** | `.go` | Exported top-level `func` (→ Functions), `type` (→ Classes), `var`/`const` (→ Exports). Unexported top-level declarations → Unexported; struct fields → Fields (see below) | Qualified by receiver: `Reader.Fetch`; exported interface method signatures qualified by type: `Reader.Read` (→ Functions) | Top-level decls + methods + interface signatures + fields | `go/ast` (stdlib) |
 | **JS/TS/JSX/TSX** | `.js`, `.mjs`, `.cjs`, `.ts`, `.jsx`, `.tsx`, `.gs` | `function` decls, var-bound `arrow`/`function`/`class` consts (→ Functions/Classes), `class`/`interface`/`enum`/`type` (→ Classes); imports/exports via AST, regex fallback when the grammar is unavailable | Qualified by class: `Widget.render` (→ Functions) | Top-level decls + methods (no function-body recursion) | tree-sitter (subset grammar) |
 | **Python** | `.py` | `def` functions, `class` declarations; imports via regex; exports = `__all__` if declared, else the no-underscore fallback (top-level public defs/classes + module-level `UPPER_CASE` constants) | Qualified by scope: `Reader.fetch` (→ Functions) | Recurses nested defs/classes | tree-sitter |
-| **Shell** | `.sh`, `.bash` | Top-level function definitions (`name() { … }` and `function name { … }`) → Functions, body-hashed (name through the matching brace) so a body edit shows as `modified`; no imports (`source` binds no named symbols), no classes/exports | None (shell has no methods) | Function defs found + bodies delimited on a masked view — strings, `$(…)`/`` `…` ``, `${…}`, comments, and heredoc bodies (incl. quoted/`<<-`/stacked delimiters) are blanked so a brace/def inside them never counts | masking scan (regex + state) |
+| **Shell** | `.sh`, `.bash` | Top-level function definitions (`name() { … }` and `function name { … }`) → Functions, body-hashed (name through the matching brace) so a body edit shows as `modified`; no imports (`source` binds no named symbols), no classes/exports | None (shell has no methods) | Every function definition in the tree. If there is none: defs found + bodies delimited on a masked view — strings, `$(…)`/`` `…` ``, `${…}`, comments, and heredoc bodies (incl. quoted/`<<-`/stacked delimiters) are blanked so a brace/def inside them never counts | tree-sitter; masking scan (regex + state) as fallback |
 | **Rust** | `.rs` | `fn`, `struct`, `enum`, `trait`, `type`, `const`/`static` | Qualified by `impl` type: `Parser.parse` | Top-level items + `impl`/`trait` methods | tree-sitter (subset grammar) |
 | **Ruby** | `.rb` | `def` methods, `class`/`module` declarations | Qualified by enclosing class/module | Nested class/module scopes | tree-sitter (subset grammar) |
 
-Rust and Ruby use a real grammar rather than the shell parser's masking scan
-because both have constructs a length-preserving masker cannot disambiguate: in
+Rust and Ruby have no masking scan to fall back on, because both have constructs
+a length-preserving masker cannot disambiguate: in
 Rust `'a` is a lifetime in `fn f<'a>(x: &'a str)` but a char literal in
 `let c = 'a';`, and block comments nest (`/* /* */ */`); in Ruby `/re/` is a
 regex or a division depending on what precedes it. The masker approach is
 correct for shell and wrong for these two, so the choice is per-language rather
-than a house style.
+than a house style. A Rust or Ruby file that does not parse gives fewer or
+wrongly named symbols (see "Half-edited files" below).
 
 > The grammars are gated behind build tags (`GRAMMAR_TAGS` in `install.sh`,
 > mirrored in `.goreleaser.yaml`). A parser can pass its whole test suite and
@@ -1459,8 +1460,9 @@ file would keep a symbol list with no unexported entries while the guard, in the
 same release, validated unexported references against it. The same goes for
 anything else that makes extraction return something different for the same text,
 such as a gotreesitter upgrade (`TestParserUpgradeBumpsIRVersion` is the
-reminder). Never go back to an earlier number: an index written under it may
-still be on disk.
+reminder). 7 → 8 was the upgrade to gotreesitter 0.59.0, with no new field.
+Never go back to an earlier number: an index written under it may still be on
+disk.
 
 Symbol keys are `kind:qualifiedName` (e.g. `function:Widget.render`) and are
 consistent across parsers. Functions/methods are body-hashed over their full
@@ -1488,8 +1490,22 @@ which member changed.
   the JavaScript grammar rejects them from gotreesitter 0.57.0 on. When a file has
   errors, `jsParseTree` parses it again with such words masked, and keeps that tree
   only if it is clean. Not covered: a reserved word as an attribute without a value
-  (`<X default />`) or in an element name (`<this.props.y>`), and any file that has
-  another error as well. Those get the regex fallback.
+  (`<X default />`) or in an element name (`<this.props.y>`); one with no whitespace
+  before it (`b="x"class="y"`) or a comment beside it; and any file that has another
+  error as well. Those get the regex fallback, which also lists nested functions as
+  top-level. In a class, the method with the attribute and those after it can be
+  missing, earlier ones can lose their class name (`load` for `Panel.load`), and a
+  function after the class can be listed as its method. Body hashes can be missing.
+- **Half-edited files** lose symbols, or get wrong names, until they parse again.
+  How many depends on the gotreesitter release. Ruby is the worst with 0.59.0: a
+  file with a missing `end` often loses its outer module or class, so
+  `Sidekiq.CLI.run` is indexed as `CLI.run`. In 150 real files with one `end`
+  removed, 452 of 1,707 names were kept and 861 wrong ones were added.
+- **Rare valid syntax** that gotreesitter 0.59.0 reads wrongly, so names are lost or
+  lose their class: a Python expression inside brackets that breaks after an
+  operator, `.`, `=` or `:` and goes on in a line indented less than its block (a
+  break after a comma is fine), a Rust `const` named `default`, and a few shell
+  scripts (2 of 1,200 sampled).
 - **JS/TS** `export * from './mod'` — a **bare** star re-export cannot enumerate
   the re-exported names without cross-module resolution (which the parser does
   not do), so the individual names are not captured. The source module is still
@@ -1513,7 +1529,7 @@ which member changed.
 
 - **Languages:** Go, JS/TS/JSX/TSX/GAS (`.gs`), Python, shell (`.sh`/`.bash`),
   Rust (`.rs`), and Ruby (`.rb`) only.
-  Parsers are AST-based (a masking scan for shell) but scoped to definitions
+  Parsers are AST-based but scoped to definitions
   (functions, classes, methods) — not full semantic resolution (no type inference,
   call-graph, or cross-file binding). Shell is parser-only: it feeds the index but
   the edit-time guard deliberately does not validate shell (a bare command is

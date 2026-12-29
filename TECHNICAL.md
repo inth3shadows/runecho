@@ -730,10 +730,12 @@ transactions on `Open`, so an interrupted upgrade can never leave a torn schema.
   worktree of a repo; the guard keys lookup on it so bare-repo worktrees resolve
   in O(1) instead of scanning `git worktree list`.
 - `snapshots(id, repo_id → repos, session_id, label, timestamp, root, root_hash)`
-  — the `reindex` label is deduped on write: when a reindex produces a
-  `root_hash` identical to the repo's newest `reindex` snapshot, that row's
-  `timestamp` is advanced instead of inserting a byte-identical copy of the
-  whole list of files (`SaveReindexSnapshot`, #351). It
+  — the `reindex` label is deduped on write: when a reindex produces the same
+  `root_hash` as the repo's newest `reindex` snapshot and the same
+  `contents.digest` for every file, that row's `timestamp` is advanced instead of
+  inserting an identical copy of the whole list of files (`SaveReindexSnapshot`,
+  #351). `root_hash` covers only paths and file text, so the digests are what
+  notice a parser upgrade (#480). It
   **touches** rather than skips because the guard's staleness check reads the
   newest snapshot's own `timestamp`, not `repos.last_indexed` — freezing it
   would trade unbounded growth for spurious "IR is stale" advisories past
@@ -1454,7 +1456,11 @@ name exist", where a match is the truthful answer regardless of kind.
 Adding them bumped `IRVersion` 6 → 7. Any new field or kind requires the bump:
 `Update` reuses unchanged-file entries verbatim, so without it every untouched Go
 file would keep a symbol list with no unexported entries while the guard, in the
-same release, validated unexported references against it.
+same release, validated unexported references against it. The same goes for
+anything else that makes extraction return something different for the same text,
+such as a gotreesitter upgrade (`TestParserUpgradeBumpsIRVersion` is the
+reminder). Never go back to an earlier number: an index written under it may
+still be on disk.
 
 Symbol keys are `kind:qualifiedName` (e.g. `function:Widget.render`) and are
 consistent across parsers. Functions/methods are body-hashed over their full

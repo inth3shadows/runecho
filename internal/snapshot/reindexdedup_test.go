@@ -3,6 +3,8 @@ package snapshot
 import (
 	"testing"
 	"time"
+
+	"github.com/inth3shadows/runecho/internal/ir"
 )
 
 // These tests pin SaveReindexSnapshot's two halves: it must not re-write an
@@ -220,5 +222,87 @@ func TestSaveReindexSnapshot_ScopedPerRepo(t *testing.T) {
 	}
 	if idA == idB {
 		t.Errorf("both repos resolved to snapshot id %d", idA)
+	}
+}
+
+// TestSaveReindexSnapshot_WritesWhenOnlyTheReadingChanged is #480: root_hash
+// covers paths and file text, so a new parser that reads the same text
+// differently leaves it equal. Touching then would keep the old symbols and mark
+// them fresh.
+func TestSaveReindexSnapshot_WritesWhenOnlyTheReadingChanged(t *testing.T) {
+	file := func(refs []string, syms ...ir.Symbol) *ir.IR {
+		return &ir.IR{Version: 1, RootHash: "same", Files: map[string]ir.FileIR{
+			"a.py": {Hash: "text", Symbols: syms, Refs: refs},
+			"b.py": {Hash: "other", Symbols: []ir.Symbol{{Name: "same", Kind: "function"}}},
+		}}
+	}
+	fn := func(name, hash string) ir.Symbol { return ir.Symbol{Name: name, Kind: "function", Hash: hash} }
+	before := file([]string{"call"}, fn("load", "h1"))
+	cases := []struct {
+		name  string
+		after *ir.IR
+	}{
+		{"symbol found", file([]string{"call"}, fn("load", "h1"), fn("save", "h2"))},
+		{"symbol lost", file([]string{"call"})},
+		{"body hash changed", file([]string{"call"}, fn("load", "h9"))},
+		{"ref found", file([]string{"call", "other"}, fn("load", "h1"))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _ := openTemp(t)
+			repo := enrollForDedup(t, db, "reading")
+			firstID, _, err := db.SaveReindexSnapshot(repo, "", "/tmp/reading", before)
+			if err != nil {
+				t.Fatalf("first save: %v", err)
+			}
+			id, wrote, err := db.SaveReindexSnapshot(repo, "", "/tmp/reading", tc.after)
+			if err != nil {
+				t.Fatalf("second save: %v", err)
+			}
+			if !wrote || id == firstID {
+				t.Fatalf("wrote=%v id=%d (first %d), want a new snapshot: the store still holds the old reading", wrote, id, firstID)
+			}
+			a := tc.after.Files["a.py"]
+			if _, syms, refs := childRowCounts(t, db, id); syms != len(a.Symbols)+1 || refs != len(a.Refs) {
+				t.Errorf("stored %d symbols and %d refs, want %d and %d", syms, refs, len(a.Symbols)+1, len(a.Refs))
+			}
+			again, wrote, err := db.SaveReindexSnapshot(repo, "", "/tmp/reading", tc.after)
+			if err != nil {
+				t.Fatalf("third save: %v", err)
+			}
+			if wrote || again != id {
+				t.Errorf("repeat save: wrote=%v id=%d, want snapshot %d touched", wrote, again, id)
+			}
+		})
+	}
+}
+
+// TestDiffIgnoresParserOnlyChange pins what readers see across such a write:
+// the text did not change, so diff and churn report no change.
+func TestDiffIgnoresParserOnlyChange(t *testing.T) {
+	db, _ := openTemp(t)
+	repo := enrollForDedup(t, db, "parser-only")
+	for _, fns := range [][]string{{"Load"}, {"Load", "Save"}} {
+		if _, wrote, err := db.SaveReindexSnapshot(repo, "", "/tmp/parser-only", makeIR("same", fns...)); err != nil || !wrote {
+			t.Fatalf("save %v: wrote=%v err=%v, want a new snapshot", fns, wrote, err)
+		}
+	}
+	metas, err := db.List(repo, 10)
+	if err != nil || len(metas) != 2 {
+		t.Fatalf("list: %d snapshots, err %v, want 2", len(metas), err)
+	}
+	d, err := db.Diff(metas[1], metas[0])
+	if err != nil {
+		t.Fatalf("diff: %v", err)
+	}
+	if len(d.Files) != 0 {
+		t.Errorf("diff reports %d changed files for unchanged text: %+v", len(d.Files), d.Files)
+	}
+	c, err := db.Churn(repo, 10)
+	if err != nil {
+		t.Fatalf("churn: %v", err)
+	}
+	if len(c.Files) != 0 || len(c.Symbols) != 0 {
+		t.Errorf("churn reports %d files and %d symbols for unchanged text", len(c.Files), len(c.Symbols))
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/inth3shadows/runecho/internal/ir"
 	"github.com/inth3shadows/runecho/internal/snapshot"
 )
 
@@ -156,5 +157,73 @@ func TestReindex_UnchangedTreeStillTouchesRepo(t *testing.T) {
 	got := repoByName(t, db2, name).LastIndexed
 	if got == staleValue {
 		t.Errorf("last_indexed still %v after an unchanged reindex — TouchRepo was skipped along with the snapshot write, so this repo will read as stale despite being current", staleValue)
+	}
+}
+
+// TestReindex_AfterParserChange is #480 end to end: an index built by an older
+// parser is replaced in the store by the first reindex after an upgrade, although
+// no file changed. The old index is made by hand: a symbol is taken out of
+// ir.json and its version lowered.
+func TestReindex_AfterParserChange(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	irGitInit(t, dir)
+	irPath := filepath.Join(dir, ".ai", "ir.json")
+	reindex := func(args ...string) string {
+		t.Helper()
+		code, stdout, stderr := runWith(t, home, append([]string{"runecho-ir", "repo"}, args...))
+		if code != 0 {
+			t.Fatalf("repo %v: code %d: %s", args, code, stderr)
+		}
+		return stdout
+	}
+	rewrite := func(edit func(*ir.IR)) {
+		t.Helper()
+		x, err := ir.Load(irPath)
+		if err != nil {
+			t.Fatalf("load ir.json: %v", err)
+		}
+		edit(x)
+		if err := x.Save(irPath); err != nil {
+			t.Fatalf("save ir.json: %v", err)
+		}
+	}
+	stored := func() bool {
+		t.Helper()
+		db := openStore(t, home)
+		defer db.Close()
+		metas, err := db.List(repoByName(t, db, "parser").ID, 1)
+		if err != nil || len(metas) != 1 {
+			t.Fatalf("list: %d snapshots, err %v", len(metas), err)
+		}
+		paths, err := db.DefsOfName(metas[0].ID, "Hello")
+		if err != nil {
+			t.Fatalf("defs of Hello: %v", err)
+		}
+		return len(paths) == 1
+	}
+
+	// The old parser's index: made in another store, so this one sees it first.
+	if code, _, stderr := runWith(t, t.TempDir(), []string{"runecho-ir", "repo", "add", "--name=seed", "--no-hooks", dir}); code != 0 {
+		t.Fatalf("seed: code %d: %s", code, stderr)
+	}
+	rewrite(func(x *ir.IR) {
+		f := x.Files["stub.go"]
+		f.Symbols = nil
+		x.Files["stub.go"] = f
+	})
+	reindex("add", "--name=parser", "--no-hooks", dir)
+	if stored() {
+		t.Fatal("the store already has Hello; the fixture proves nothing")
+	}
+
+	rewrite(func(x *ir.IR) { x.Version = ir.IRVersion - 1 })
+	if out := reindex("reindex", "parser"); !strings.Contains(out, "Reindexed") {
+		t.Errorf("first reindex after a parser change printed %q, want Reindexed", strings.TrimSpace(out))
+	}
+	if !stored() {
+		t.Error("the store still lacks Hello after the reindex")
+	}
+	if out := reindex("reindex", "parser"); !strings.Contains(out, "Unchanged") {
+		t.Errorf("second reindex printed %q, want Unchanged", strings.TrimSpace(out))
 	}
 }

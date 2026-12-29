@@ -11,6 +11,9 @@ import (
 // Add a row for every new version and leave old rows alone, also after going back
 // to an older parser: an index written under a number may still be on disk, and
 // it is reused as it is when the number comes back.
+//
+// 7 predates this check and was also used with v0.47.1, v0.51.0 and v0.55.1, so
+// an index marked 7 can still hold what one of those read.
 var parserPins = map[int]string{
 	7: "v0.56.0",
 }

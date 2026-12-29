@@ -452,12 +452,11 @@ func TestRepoReindex_Incremental(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("repo reindex (poisoned, unchanged source): got code %d, want 0", code)
 	}
-	// Poisoning rewrites .ai/ir.json, not the source, so every file hash — and
-	// therefore the root hash — is unchanged, and the dedup path (#351) touches
-	// the existing snapshot instead of writing a duplicate. ir.json is still
-	// saved either way, which is what the marker assertions below depend on.
-	if !strings.Contains(out, "Unchanged") {
-		t.Errorf("stdout %q: expected \"Unchanged\" (source untouched, so the root hash cannot have moved)", out)
+	// Poisoning rewrites .ai/ir.json, not the source, so the root hash is
+	// unchanged. The stored symbols no longer match ir.json though, so the store
+	// is rewritten rather than touched (#480), as after a parser upgrade.
+	if !strings.Contains(out, "Reindexed") {
+		t.Errorf("stdout %q: expected \"Reindexed\" (the store still holds the symbols from before the poisoning)", out)
 	}
 	if !hasSymbolName(t, irPath, "stub.go", "HelloPoisoned") {
 		t.Errorf("poisoned marker did not survive reindex: unchanged file was re-parsed instead of reused")

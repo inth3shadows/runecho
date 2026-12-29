@@ -139,7 +139,8 @@ func TestShellParser_BodyHashing(t *testing.T) {
 // function is never reported as modified.
 func TestShellParser_FallbackBodyHashing(t *testing.T) {
 	deep := "x='" + strings.Repeat("[", maxParseNestDepth+1) + strings.Repeat("]", maxParseNestDepth+1) + "'\n"
-	base := deep + "f() {\n  echo one\n}\nfunction g {\n  echo two\n}\n"
+	plain := "f() {\n  echo one\n}\n  function g {\n  echo two\n}\n"
+	base := deep + plain
 	fs, err := NewShellParser().Parse(base)
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +151,11 @@ func TestShellParser_FallbackBodyHashing(t *testing.T) {
 	for name, line := range map[string]int{"f": 2, "g": 5} {
 		if fs.SymbolHashes["function:"+name] == "" || fs.SymbolLines["function:"+name] != line {
 			t.Errorf("%s: hash %q line %d, want a hash and line %d", name, fs.SymbolHashes["function:"+name], fs.SymbolLines["function:"+name], line)
+		}
+		// Otherwise an edit that moves the file to or from the fallback reports
+		// functions as modified that nobody touched.
+		if funcHash(t, base, name) != funcHash(t, plain, name) {
+			t.Errorf("%s: the fallback and the grammar give the same function different hashes", name)
 		}
 	}
 	edited := strings.Replace(base, "echo one", "echo changed", 1)

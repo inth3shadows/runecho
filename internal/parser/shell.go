@@ -61,7 +61,7 @@ var (
 	// AST is unavailable entirely; the primary path reads the AST directly.
 	reShellFuncParen = regexp.MustCompile(`(?m)^[ \t]*(` + shellNameClass + `)[ \t]*\(\)`)
 	// `function name` / `function name()`.
-	reShellFuncKw = regexp.MustCompile(`(?m)^[ \t]*function[ \t]+(` + shellNameClass + `)`)
+	reShellFuncKw = regexp.MustCompile(`(?m)^[ \t]*(function)[ \t]+(` + shellNameClass + `)`)
 )
 
 // bashLang lazily loads and caches the tree-sitter Bash grammar. The grammar is
@@ -275,7 +275,9 @@ func shellFallbackFunctions(masked, src []byte) (names []string, hashes map[stri
 	starts := lineStartsOf(src)
 	hashes = make(map[string]string)
 	lines = make(map[string]int)
-	record := func(nameStart, nameEnd, matchEnd int, kwForm bool) {
+	// defStart is where the grammar would start the definition: at the name, or at
+	// the `function` keyword. Hashing from there gives both paths the same hash.
+	record := func(defStart, nameStart, nameEnd, matchEnd int, kwForm bool) {
 		name := string(src[nameStart:nameEnd])
 		names = append(names, name)
 		key := "function:" + name
@@ -283,7 +285,7 @@ func shellFallbackFunctions(masked, src []byte) (names []string, hashes map[stri
 			lines[key] = lineForOffset(starts, nameStart)
 		}
 		if end, ok := shellFallbackBodyEnd(masked, matchEnd, kwForm); ok {
-			h := hashBytesHex(src[nameStart : end+1])
+			h := hashBytesHex(src[defStart : end+1])
 			if existing, ok := hashes[key]; ok {
 				h = hashBytesHex([]byte(existing + h))
 			}
@@ -291,10 +293,10 @@ func shellFallbackFunctions(masked, src []byte) (names []string, hashes map[stri
 		}
 	}
 	for _, m := range reShellFuncParen.FindAllSubmatchIndex(masked, -1) {
-		record(m[2], m[3], m[1], false)
+		record(m[2], m[2], m[3], m[1], false)
 	}
 	for _, m := range reShellFuncKw.FindAllSubmatchIndex(masked, -1) {
-		record(m[2], m[3], m[1], true)
+		record(m[2], m[4], m[5], m[1], true)
 	}
 	return names, hashes, lines
 }

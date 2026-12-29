@@ -2,6 +2,7 @@ package parser
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -129,6 +130,34 @@ func TestShellParser_BodyHashing(t *testing.T) {
 	}
 	if h := funcHash(t, base, "f"); h == "" {
 		t.Error("f should have a body hash")
+	}
+}
+
+// TestShellParser_FallbackBodyHashing: a file the grammar yields no functions for
+// goes through the regex fallback, whose hashes must land under the same
+// "function:name" keys as every other parser's. Under any other key an edited
+// function is never reported as modified.
+func TestShellParser_FallbackBodyHashing(t *testing.T) {
+	deep := "x='" + strings.Repeat("[", maxParseNestDepth+1) + strings.Repeat("]", maxParseNestDepth+1) + "'\n"
+	base := deep + "f() {\n  echo one\n}\nfunction g {\n  echo two\n}\n"
+	fs, err := NewShellParser().Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.Functions) != 2 || len(fs.SymbolHashes) != 2 {
+		t.Fatalf("got functions %v with hashes %v, want f and g, each with a hash", fs.Functions, fs.SymbolHashes)
+	}
+	for name, line := range map[string]int{"f": 2, "g": 5} {
+		if fs.SymbolHashes["function:"+name] == "" || fs.SymbolLines["function:"+name] != line {
+			t.Errorf("%s: hash %q line %d, want a hash and line %d", name, fs.SymbolHashes["function:"+name], fs.SymbolLines["function:"+name], line)
+		}
+	}
+	edited := strings.Replace(base, "echo one", "echo changed", 1)
+	if funcHash(t, base, "f") == funcHash(t, edited, "f") {
+		t.Error("f's body hash must change when its body changes")
+	}
+	if funcHash(t, base, "g") != funcHash(t, edited, "g") {
+		t.Error("g's body hash must be stable when only f changed")
 	}
 }
 

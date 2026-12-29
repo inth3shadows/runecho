@@ -141,11 +141,14 @@ func matchingFilesTx(tx *sql.Tx, snapshotID int64, irData *ir.IR) (map[string]in
 // SaveReindexSnapshot and the prune path treat specially.
 const ReindexLabel = "reindex"
 
-// SaveReindexSnapshot persists a "reindex" snapshot, or — when irData.RootHash
-// already matches the repo's newest "reindex" snapshot — advances that existing
-// row's timestamp instead of writing a byte-identical copy of the whole
-// list of files. Returns the resulting snapshot ID and whether a full
-// write happened (false = touched an existing row).
+// SaveReindexSnapshot persists a "reindex" snapshot, or — when irData matches
+// the repo's newest "reindex" snapshot in both root hash and what the parser read
+// from every file — advances that existing row's timestamp instead of writing an
+// identical copy of the whole list of files. Returns the resulting snapshot ID
+// and whether a full write happened (false = touched an existing row).
+//
+// The root hash alone is not enough: it covers paths and file text, so after a
+// parser upgrade it still matches while the symbols do not (#480).
 //
 // Why this exists: the hourly `repo reindex --all` job wrote a fresh snapshot
 // on every tick regardless of whether anything changed. Measured on a real
@@ -193,17 +196,23 @@ func (db *DB) SaveReindexSnapshot(repoID int64, sessionID, root string, irData *
 	case err != nil:
 		return 0, false, fmt.Errorf("read latest reindex snapshot: %w", err)
 	case existingHash == irData.RootHash:
-		ts := time.Now().UTC().Format(time.RFC3339)
-		if _, err := tx.Exec(
-			`UPDATE snapshots SET timestamp = ?, session_id = ? WHERE id = ?`,
-			ts, sessionID, existingID,
-		); err != nil {
-			return 0, false, fmt.Errorf("touch snapshot %d: %w", existingID, err)
+		same, err := matchingFilesTx(tx, existingID, irData)
+		if err != nil {
+			return 0, false, err
 		}
-		if err := tx.Commit(); err != nil {
-			return 0, false, fmt.Errorf("commit touch: %w", err)
+		if len(same) == len(irData.Files) {
+			ts := time.Now().UTC().Format(time.RFC3339)
+			if _, err := tx.Exec(
+				`UPDATE snapshots SET timestamp = ?, session_id = ? WHERE id = ?`,
+				ts, sessionID, existingID,
+			); err != nil {
+				return 0, false, fmt.Errorf("touch snapshot %d: %w", existingID, err)
+			}
+			if err := tx.Commit(); err != nil {
+				return 0, false, fmt.Errorf("commit touch: %w", err)
+			}
+			return existingID, false, nil
 		}
-		return existingID, false, nil
 	}
 
 	newID, err := writeSnapshotTx(tx, repoID, sessionID, ReindexLabel, root, irData)

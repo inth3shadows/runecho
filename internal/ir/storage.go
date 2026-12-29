@@ -36,6 +36,11 @@ const DefaultIRPath = ".ai/ir.json"
 // same release, starts validating unexported references against that list. Every
 // such reference would read as a hallucination until someone happened to run a
 // full reindex.
+//
+// Raise it whenever extraction returns something different for the same text, not
+// only for a new field: a parser upgrade counts (parserpin_test.go reminds you).
+// Never go back to an earlier number, because an index written under it may still
+// be on disk.
 const IRVersion = 7
 
 // InternalKinds are symbol kinds indexed for edit-time resolution only. They are

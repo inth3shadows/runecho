@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.92.0] — 2026-12-29
+
+### Changed
+- parser: upgrade gotreesitter to 0.59.0 (#597)
+
 ## [0.91.16] — 2026-12-29
 
 ### Changed

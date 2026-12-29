@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.15] — 2026-12-29
+
+### Changed
+- fix(parser): keep body hashes for shell files read by the fallback scan (#594)
+
 ## [0.91.14] — 2026-12-29
 
 ### Changed

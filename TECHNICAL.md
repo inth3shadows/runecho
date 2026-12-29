@@ -1484,6 +1484,12 @@ which member changed.
   direction: the span never bleeds into the next statement, so a sibling edit
   never falsely flags this symbol. Same grammar gap the prior regex parser had;
   documented, not silently dropped. (Plain, untyped arrows parse fully via the AST.)
+- **JS/JSX** reserved words as attribute names (`<label for="x">`) are valid, but
+  the JavaScript grammar rejects them from gotreesitter 0.57.0 on. When a file has
+  errors, `jsParseTree` parses it again with such words masked, and keeps that tree
+  only if it is clean. Not covered: a reserved word as an attribute without a value
+  (`<X default />`) or in an element name (`<this.props.y>`), and any file that has
+  another error as well. Those get the regex fallback.
 - **JS/TS** `export * from './mod'` — a **bare** star re-export cannot enumerate
   the re-exported names without cross-module resolution (which the parser does
   not do), so the individual names are not captured. The source module is still

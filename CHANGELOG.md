@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.16] — 2026-12-29
+
+### Changed
+- fix(parser): read reserved words as JSX attribute names (#596)
+
 ## [0.91.15] — 2026-12-29
 
 ### Changed

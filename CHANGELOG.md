@@ -16,6 +16,11 @@ install time from `git describe --tags` (see `install.sh`).
 
 ## [Unreleased]
 
+## [0.91.14] — 2026-12-29
+
+### Changed
+- fix(snapshot): refresh stored symbols when only the parser changed (#480) (#593)
+
 ## [0.91.13] — 2026-12-27
 
 ### Changed

@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"regexp"
@@ -295,6 +296,54 @@ func cachedLang(once *sync.Once, dst **ts.Language, name string, load func() *ts
 	return *dst
 }
 
+// jsxReservedAttr matches a reserved word that stands where a JSX attribute name
+// does: after whitespace, and before `=` and the start of an attribute value.
+// Upstream's JavaScript grammar rejects these words there although JSX allows
+// them (`<label for="x">`), and gotreesitter follows it from 0.57.0 on (#592).
+var jsxReservedAttr = regexp.MustCompile(`(\s)(break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|false|finally|for|function|if|import|in|instanceof|new|null|return|super|switch|this|throw|true|try|typeof|var|void|while|with)(\s*=\s*["'{<])`)
+
+// maskJSXReservedAttrs returns a copy of src with every jsxReservedAttr word
+// replaced by as many underscores, or nil if there is none. No byte moves, so
+// positions in a tree of the copy are positions in src.
+func maskJSXReservedAttrs(src []byte) []byte {
+	matches := jsxReservedAttr.FindAllSubmatchIndex(src, -1)
+	if matches == nil {
+		return nil
+	}
+	masked := bytes.Clone(src)
+	for _, m := range matches {
+		for i := m[4]; i < m[5]; i++ {
+			masked[i] = '_'
+		}
+	}
+	return masked
+}
+
+// jsParseTree parses src. If the JavaScript grammar finds errors, it parses a
+// copy with reserved attribute names masked, and returns that tree only if it has
+// none. A match need not be an attribute (it can be in a string), but a wrong one
+// cannot do much: letters replace letters in a tree that must come out clean, and
+// callers read all text from src.
+func jsParseTree(src []byte, lang *ts.Language) (*ts.Tree, error) {
+	tree, err := ts.NewParser(lang).Parse(src)
+	if err != nil || tree == nil || tree.RootNode() == nil || !tree.RootNode().HasError() {
+		return tree, err
+	}
+	// The TypeScript grammars accept these names, so there the error is another.
+	if lang.Name != "javascript" {
+		return tree, nil
+	}
+	masked := maskJSXReservedAttrs(src)
+	if masked == nil {
+		return tree, nil
+	}
+	retry, err := ts.NewParser(lang).Parse(masked)
+	if err != nil || retry == nil || retry.RootNode() == nil || retry.RootNode().HasError() {
+		return tree, nil
+	}
+	return retry, nil
+}
+
 // jsSymbolsFromAST walks the JS/TS AST and returns every function and class
 // definition. Methods/nested defs are qualified by their enclosing scope (e.g.
 // "Widget.doThing"), matching the Python and Go parsers, so identical leaf names
@@ -329,7 +378,7 @@ func jsSymbolsFromAST(source string, lang *ts.Language) (functions, classes []st
 		fmt.Fprintf(os.Stderr, "runecho: JS/TS source exceeds max nesting depth (%d); AST symbols for this file disabled\n", maxParseNestDepth)
 		return nil, nil, nil, nil, true
 	}
-	tree, err := ts.NewParser(lang).Parse(src)
+	tree, err := jsParseTree(src, lang)
 	if err != nil || tree == nil || tree.RootNode() == nil {
 		return nil, nil, nil, nil, true
 	}
@@ -530,7 +579,7 @@ func jsImportsExportsFromAST(source string, lang *ts.Language) (imports, exports
 		fmt.Fprintf(os.Stderr, "runecho: JS/TS source exceeds max nesting depth (%d); AST imports/exports for this file disabled\n", maxParseNestDepth)
 		return nil, nil, nil, true
 	}
-	tree, err := ts.NewParser(lang).Parse(src)
+	tree, err := jsParseTree(src, lang)
 	if err != nil || tree == nil || tree.RootNode() == nil {
 		return nil, nil, nil, true
 	}

@@ -61,7 +61,7 @@ var (
 	// AST is unavailable entirely; the primary path reads the AST directly.
 	reShellFuncParen = regexp.MustCompile(`(?m)^[ \t]*(` + shellNameClass + `)[ \t]*\(\)`)
 	// `function name` / `function name()`.
-	reShellFuncKw = regexp.MustCompile(`(?m)^[ \t]*function[ \t]+(` + shellNameClass + `)`)
+	reShellFuncKw = regexp.MustCompile(`(?m)^[ \t]*(function)[ \t]+(` + shellNameClass + `)`)
 )
 
 // bashLang lazily loads and caches the tree-sitter Bash grammar. The grammar is
@@ -140,13 +140,7 @@ func (p *ShellParser) Parse(source string) (FileStructure, error) {
 		// masked buffer (safe because strings/comments/heredoc bodies are
 		// already blanked, so no stray delimiter from string content can
 		// desync the count).
-		fNames, fHashes, fLines := shellFallbackFunctions(masked, src)
-		functions = fNames
-		hashes = fHashes
-		lines = make(map[string]int, len(fLines))
-		for name, line := range fLines {
-			lines["function:"+name] = line
-		}
+		functions, hashes, lines = shellFallbackFunctions(masked, src)
 	}
 
 	sort.Strings(functions)
@@ -275,31 +269,34 @@ func shellFieldText(n *ts.Node, field string, lang *ts.Language, src []byte) str
 // shellFallbackFunctions matches reShellFuncParen/reShellFuncKw against masked
 // (comment/quote/heredoc-body-blanked) source — the degraded path used only when
 // the AST is entirely unavailable. Hashes are computed via shellFallbackBodyEnd
-// on the same masked buffer; lines is keyed by plain function name (the caller
-// adds the "function:" prefix), anchored at each name's first match.
+// on the same masked buffer. Both maps are keyed "function:name", as in every
+// other parser; lines is anchored at each name's first match.
 func shellFallbackFunctions(masked, src []byte) (names []string, hashes map[string]string, lines map[string]int) {
 	starts := lineStartsOf(src)
 	hashes = make(map[string]string)
 	lines = make(map[string]int)
-	record := func(nameStart, nameEnd, matchEnd int, kwForm bool) {
+	// defStart is where the grammar would start the definition: at the name, or at
+	// the `function` keyword. Hashing from there gives both paths the same hash.
+	record := func(defStart, nameStart, nameEnd, matchEnd int, kwForm bool) {
 		name := string(src[nameStart:nameEnd])
 		names = append(names, name)
-		if _, ok := lines[name]; !ok {
-			lines[name] = lineForOffset(starts, nameStart)
+		key := "function:" + name
+		if _, ok := lines[key]; !ok {
+			lines[key] = lineForOffset(starts, nameStart)
 		}
 		if end, ok := shellFallbackBodyEnd(masked, matchEnd, kwForm); ok {
-			h := hashBytesHex(src[nameStart : end+1])
-			if existing, ok := hashes[name]; ok {
+			h := hashBytesHex(src[defStart : end+1])
+			if existing, ok := hashes[key]; ok {
 				h = hashBytesHex([]byte(existing + h))
 			}
-			hashes[name] = h
+			hashes[key] = h
 		}
 	}
 	for _, m := range reShellFuncParen.FindAllSubmatchIndex(masked, -1) {
-		record(m[2], m[3], m[1], false)
+		record(m[2], m[2], m[3], m[1], false)
 	}
 	for _, m := range reShellFuncKw.FindAllSubmatchIndex(masked, -1) {
-		record(m[2], m[3], m[1], true)
+		record(m[2], m[4], m[5], m[1], true)
 	}
 	return names, hashes, lines
 }

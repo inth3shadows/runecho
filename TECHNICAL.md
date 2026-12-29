@@ -1424,7 +1424,8 @@ Rust `'a` is a lifetime in `fn f<'a>(x: &'a str)` but a char literal in
 `let c = 'a';`, and block comments nest (`/* /* */ */`); in Ruby `/re/` is a
 regex or a division depending on what precedes it. The masker approach is
 correct for shell and wrong for these two, so the choice is per-language rather
-than a house style. A Rust or Ruby file that does not parse gives fewer symbols.
+than a house style. A Rust or Ruby file that does not parse gives fewer or
+wrongly named symbols (see "Half-edited files" below).
 
 > The grammars are gated behind build tags (`GRAMMAR_TAGS` in `install.sh`,
 > mirrored in `.goreleaser.yaml`). A parser can pass its whole test suite and
@@ -1492,16 +1493,19 @@ which member changed.
   (`<X default />`) or in an element name (`<this.props.y>`); one with no whitespace
   before it (`b="x"class="y"`) or a comment beside it; and any file that has another
   error as well. Those get the regex fallback, which also lists nested functions as
-  top-level, and a method can lose its class name (`load` for `Panel.load`).
+  top-level. In a class, the method with the attribute and those after it can be
+  missing, earlier ones can lose their class name (`load` for `Panel.load`), and a
+  function after the class can be listed as its method. Body hashes can be missing.
 - **Half-edited files** lose symbols, or get wrong names, until they parse again.
   How many depends on the gotreesitter release. Ruby is the worst with 0.59.0: a
   file with a missing `end` often loses its outer module or class, so
   `Sidekiq.CLI.run` is indexed as `CLI.run`. In 150 real files with one `end`
   removed, 452 of 1,707 names were kept and 861 wrong ones were added.
 - **Rare valid syntax** that gotreesitter 0.59.0 reads wrongly, so names are lost or
-  lose their class: a Python line inside brackets that is indented less than its
-  block, a Rust `const` named `default`, and a few shell scripts (2 of 1,200
-  sampled).
+  lose their class: a Python expression inside brackets that breaks after an
+  operator, `.`, `=` or `:` and goes on in a line indented less than its block (a
+  break after a comma is fine), a Rust `const` named `default`, and a few shell
+  scripts (2 of 1,200 sampled).
 - **JS/TS** `export * from './mod'` — a **bare** star re-export cannot enumerate
   the re-exported names without cross-module resolution (which the parser does
   not do), so the individual names are not captured. The source module is still

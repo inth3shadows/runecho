@@ -1491,10 +1491,17 @@ which member changed.
   only if it is clean. Not covered: a reserved word as an attribute without a value
   (`<X default />`) or in an element name (`<this.props.y>`); one with no whitespace
   before it (`b="x"class="y"`) or a comment beside it; and any file that has another
-  error as well. Those get the regex fallback.
-- **Half-edited files** lose symbols until they parse again, and how many depends
-  on the gotreesitter release. The largest drop with 0.59.0 is a Ruby file with a
-  missing `end`, which keeps about one symbol in ten.
+  error as well. Those get the regex fallback, which also lists nested functions as
+  top-level, and a method can lose its class name (`load` for `Panel.load`).
+- **Half-edited files** lose symbols, or get wrong names, until they parse again.
+  How many depends on the gotreesitter release. Ruby is the worst with 0.59.0: a
+  file with a missing `end` often loses its outer module or class, so
+  `Sidekiq.CLI.run` is indexed as `CLI.run`. In 150 real files with one `end`
+  removed, 452 of 1,707 names were kept and 861 wrong ones were added.
+- **Rare valid syntax** that gotreesitter 0.59.0 reads wrongly, so names are lost or
+  lose their class: a Python line inside brackets that is indented less than its
+  block, a Rust `const` named `default`, and a few shell scripts (2 of 1,200
+  sampled).
 - **JS/TS** `export * from './mod'` — a **bare** star re-export cannot enumerate
   the re-exported names without cross-module resolution (which the parser does
   not do), so the individual names are not captured. The source module is still

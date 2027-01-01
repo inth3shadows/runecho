@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/odvcencio/gotreesitter v0.59.0
 	golang.org/x/text v0.44.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
